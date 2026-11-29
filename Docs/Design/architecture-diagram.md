@@ -1,52 +1,46 @@
-# PayLink Layered Architecture Diagram (Phase 1)
-
+# PayLink architecture (layered modular monolith)
+ 
 ```mermaid
 flowchart TB
-    subgraph L1["Layer 1: Presentation / Entry Layer"]
-        CustomerApp["Customer / Agent App or CLI"]
-        AdminCli["Admin / Support CLI"]
-        ApiGateway["API & CLI Entrypoint"]
+    subgraph PRES["Presentation tier"]
+        CTRL["Controllers, DTO validation, OpenAPI"]
     end
-
-    subgraph L2["Layer 2: Application / Orchestration Layer"]
-        PaymentSvc["Payment Processing<br/>(Lifecycle, Retries, Timeouts, Refunds)"]
-        ReconSvc["Reconciliation Service<br/>(Pending/Unknown & Settlement)"]
-        NotifySvc["Notifications Service<br/>(SMS & Push Dispatch)"]
+ 
+    subgraph BIZ["Business tier (services)"]
+        direction LR
+        WAL["Wallet<br/>Ledger and holds"]
+        CAT["Biller catalog<br/>Billers, fields"]
+        PAY["Payments<br/>State, idempotency"]
+        FEE["Fees<br/>Strategy per biller"]
+        ADP["Biller adapters<br/>Adapter + Factory"]
+        FRD["Fraud checks<br/>Chain of rules"]
+        NOT["Notifications<br/>Observer, retries"]
+        REC["Reconciliation<br/>Settlement files"]
     end
-
-    subgraph L3["Layer 3: Domain & Core Modules Layer"]
-        WalletMod["Accounts & Wallet<br/>(Balances, Holds, Releases)"]
-        FraudMod["Fraud Checks<br/>(Pre-Hold Risk Validation)"]
-        FeesMod["Fees & Commissions<br/>(Fee Calculation)"]
-        CatalogMod["Biller Catalog<br/>(Billers & Service Metadata)"]
-        AuditMod["Audit Log<br/>(Immutable Event Trail)"]
+ 
+    subgraph DATA["Data access tier"]
+        REPO["Repositories (TypeORM) + migrations"]
     end
-
-    subgraph L4["Layer 4: Integration & External Layer"]
-        BillerInt["Biller Integration Module"]
-        Billers["External / Mock Billers<br/>(ElectroCo, AquaCo, TopUpNet, NetCo)"]
-        MsgProviders["SMS & Push Providers"]
+ 
+    subgraph DB["Database tier"]
+        SQL[("SQL Server")]
+        MQ["Message broker"]
     end
-
-    CustomerApp --> ApiGateway
-    AdminCli --> ApiGateway
-
-    ApiGateway --> PaymentSvc
-    ApiGateway --> ReconSvc
-    ApiGateway --> CatalogMod
-    ApiGateway --> WalletMod
-
-    PaymentSvc --> FraudMod
-    PaymentSvc --> FeesMod
-    PaymentSvc --> WalletMod
-    PaymentSvc --> BillerInt
-    PaymentSvc --> NotifySvc
-    PaymentSvc --> AuditMod
-
-    ReconSvc --> BillerInt
-    ReconSvc --> WalletMod
-    ReconSvc --> AuditMod
-
-    NotifySvc --> MsgProviders
-    BillerInt --> Billers
+ 
+    EXT["External: mock billers<br/>ElectroCo, AquaCo, TopUpNet"]
+ 
+    CTRL --> BIZ
+    BIZ --> REPO
+    REPO --> SQL
+    ADP --> EXT
+    NOT --> MQ
+    REC --> MQ
+ 
+    classDef sync fill:#E1F5EE,stroke:#0F6E56,color:#085041
+    classDef event fill:#EEEDFE,stroke:#534AB7,color:#3C3489
+    class WAL,CAT,PAY,FEE,ADP,FRD sync
+    class NOT,REC event
 ```
+ 
+
+ 
