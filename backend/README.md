@@ -25,6 +25,35 @@
 
 [Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
 
+## PostgreSQL and Prisma
+
+The Prisma schema is in `prisma/schema.prisma`; migrations are in
+`prisma/migrations/`. The repository's Docker Compose file starts PostgreSQL
+locally on port 5432 with the development credentials `paylink` / `paylink_dev`.
+Change these credentials before using a non-development environment.
+
+From the repository root, start the database:
+
+```powershell
+docker compose up -d db
+```
+
+Then, from `backend`, configure the local Prisma connection and apply the
+checked-in migration:
+
+```powershell
+npm install
+Set-Content .env 'DATABASE_URL="postgresql://paylink:paylink_dev@localhost:5432/paylink?schema=public"'
+npx prisma validate
+npx prisma migrate dev
+npx prisma generate
+```
+
+To create a migration after changing the schema, use
+`npx prisma migrate dev --name <migration-name>`. For deployment, use
+`npx prisma migrate deploy`. Prisma reads `DATABASE_URL` from `backend/.env`
+through `prisma7.config.ts`.
+
 ## Project setup
 
 ```bash
