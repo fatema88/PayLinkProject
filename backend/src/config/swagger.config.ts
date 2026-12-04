@@ -1,14 +1,7 @@
 import { INestApplication } from '@nestjs/common';
+import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 
 export function setupSwagger(app: INestApplication): void {
-  let swagger: any;
-  try {
-    swagger = eval('require')('@nestjs/swagger');
-  } catch {
-    return;
-  }
-
-  const { DocumentBuilder, SwaggerModule } = swagger;
   const config = new DocumentBuilder()
     .setTitle('PayLink API')
     .setDescription('PayLink Backend API Documentation')
@@ -24,7 +17,5 @@ export function setupSwagger(app: INestApplication): void {
     .build();
 
   const document = SwaggerModule.createDocument(app, config);
-  // Keep the UI available without publishing endpoint documentation.
-  document.paths = {};
   SwaggerModule.setup('api/docs', app, document);
 }

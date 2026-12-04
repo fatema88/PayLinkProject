@@ -92,6 +92,7 @@ model Account {
   agent             Agent?
   refundRequests    RefundRequest[]   @relation("RefundReviewer")
   notifications     Notification[]
+  auditRecords      AuditRecord[]
 
   @@map("account")
 }
@@ -279,4 +280,20 @@ model Notification {
   payment        Payment?                   @relation(fields: [paymentId], references: [id])
 
   @@map("notification")
+}
+
+model AuditRecord {
+  id             Int      @id @default(autoincrement()) @map("audit_record_id")
+  actorAccountId Int      @map("actor_account_id")
+  action         String
+  entityType     String   @map("entity_type")
+  entityId       Int      @map("entity_id")
+  reason         String
+  details        Json     @db.JsonB
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  actor          Account  @relation(fields: [actorAccountId], references: [id])
+
+  @@index([actorAccountId, createdAt])
+  @@index([entityType, entityId])
+  @@map("audit_record")
 }

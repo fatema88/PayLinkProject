@@ -49,6 +49,45 @@ npx prisma migrate dev
 npx prisma generate
 ```
 
+Authentication also requires a `JWT_SECRET` containing at least 32 random
+bytes. Generate one with `openssl rand -base64 32` and set it in
+`backend/.env` for local runs. Docker Compose reads the repository-root `.env`,
+so set it there as well when running the app in Docker. Do not commit either
+`.env` file.
+
+## Authentication API
+
+- `POST /auth/register` accepts `name`, `email`, `phone`, `password` (12 to 128
+  characters), and `accountType` (`Customer` or `Agent`). It creates a Basic,
+  active account and an empty EGP wallet; Agent accounts also get an agent
+  profile.
+- `POST /auth/login` accepts `email` and `password`, and returns a 15-minute
+  bearer access token with the public account details.
+- `GET /auth/me` returns the authenticated account. Send the token in
+  `Authorization: Bearer <accessToken>`.
+
+## Wallet API
+
+All wallet endpoints require the bearer token returned by `POST /auth/login`.
+
+- `GET /wallet` returns the authenticated account's currency and available and
+  held balances, computed from signed ledger entries.
+- `GET /wallet/transactions` returns a newest-first transaction summary.
+- `GET /wallet/ledger` returns the underlying ledger entries. Both list routes
+  accept `page` (default `1`) and `limit` (default `20`, maximum `100`).
+- `POST /wallet/top-ups` accepts a positive amount and one of the following:
+  - `{"amount":"200.00","paymentMethod":"SimulatedCard"}`. The optional
+    `simulatedCardResult` is `Approved` by default; `Declined` records the
+    declined top-up without changing the ledger balance.
+  - `{"amount":"200.00","paymentMethod":"AgentCash","customerAccountId":123}`.
+    This requires an Agent token and credits the active customer's wallet.
+- `GET /wallet/top-ups/:topUpId` returns a top-up for its wallet owner or the
+  authenticated Agent who initiated it.
+
+Successful top-ups, their available-balance ledger credit, and the audit record
+are written in one database transaction. A declined simulated card is recorded
+and audited but creates no ledger entry.
+
 To create a migration after changing the schema, use
 `npx prisma migrate dev --name <migration-name>`. For deployment, use
 `npx prisma migrate deploy`. Prisma reads `DATABASE_URL` from `backend/.env`
