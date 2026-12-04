@@ -6,3 +6,277 @@ generator client {
 datasource db {
   provider = "postgresql"
 }
+
+enum AccountType {
+  Customer
+  Agent
+  Admin
+  Support
+}
+
+enum VerificationLevel {
+  Basic
+  Verified
+}
+
+enum AccountStatus {
+  Active
+  Blocked
+}
+
+enum PaymentStatus {
+  Initiated
+  FundsHeld
+  SentToBiller
+  Completed
+  Failed
+  Unknown
+  Rejected
+  Refunded
+}
+
+enum BillerStatus {
+  Active
+  Inactive
+}
+
+enum ServiceStatus {
+  Active
+  Inactive
+}
+
+enum PaymentMethod {
+  SimulatedCard
+  AgentCash
+}
+
+enum FeeType {
+  Fixed
+  Percentage
+  Tiered
+}
+
+enum RefundRequestStatus {
+  PendingReview
+  Approved
+  Rejected
+}
+
+enum CallbackStatus {
+  Success
+  Failed
+}
+
+enum NotificationChannel {
+  SMS
+  Push
+}
+
+enum NotificationDeliveryStatus {
+  Pending
+  Sent
+  Undelivered
+}
+
+model Account {
+  id                Int               @id @default(autoincrement()) @map("account_id")
+  name              String
+  phone             String            @unique
+  email             String            @unique
+  passwordHash      String            @map("password_hash")
+  accountType       AccountType       @map("account_type")
+  verificationLevel VerificationLevel @map("verification_level")
+  status            AccountStatus
+  createdAt         DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  wallet            Wallet?
+  agent             Agent?
+  refundRequests    RefundRequest[]   @relation("RefundReviewer")
+  notifications     Notification[]
+
+  @@map("account")
+}
+
+model Wallet {
+  id            Int           @id @default(autoincrement()) @map("wallet_id")
+  accountId     Int           @unique @map("account_id")
+  currency      String        @db.Char(3)
+  account       Account       @relation(fields: [accountId], references: [id])
+  ledgerEntries LedgerEntry[]
+  topUps        TopUp[]
+  payments      Payment[]
+
+  @@map("wallet")
+}
+
+model LedgerEntry {
+  id          Int      @id @default(autoincrement()) @map("entry_id")
+  walletId    Int      @map("wallet_id")
+  paymentId   Int?     @map("payment_id")
+  topUpId     Int?     @map("top_up_id")
+  entryType   String   @map("entry_type")
+  balanceType String   @map("balance_type")
+  amount      Decimal  @db.Decimal(12, 2)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  wallet      Wallet   @relation(fields: [walletId], references: [id])
+  payment     Payment? @relation(fields: [paymentId], references: [id])
+  topUp       TopUp?   @relation(fields: [topUpId], references: [id])
+
+  @@map("ledger_entry")
+}
+
+model TopUp {
+  id            Int           @id @default(autoincrement()) @map("top_up_id")
+  walletId      Int           @map("wallet_id")
+  amount        Decimal       @db.Decimal(12, 2)
+  paymentMethod PaymentMethod @map("payment_method")
+  status        String
+  reference     String
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  wallet        Wallet        @relation(fields: [walletId], references: [id])
+  ledgerEntries LedgerEntry[]
+
+  @@map("top_up")
+}
+
+model Biller {
+  id         Int          @id @default(autoincrement()) @map("biller_id")
+  name       String
+  status     BillerStatus
+  services   Service[]
+  promotions Promotion[]
+
+  @@map("biller")
+}
+
+model Service {
+  id          Int                 @id @default(autoincrement()) @map("service_id")
+  billerId    Int                 @map("biller_id")
+  serviceName String              @map("service_name")
+  minAmount   Decimal             @map("min_amount") @db.Decimal(12, 2)
+  maxAmount   Decimal             @map("max_amount") @db.Decimal(12, 2)
+  status      ServiceStatus
+  biller      Biller              @relation(fields: [billerId], references: [id])
+  inputFields ServiceInputField[]
+  payments    Payment[]
+  feeRules    FeeRule[]
+
+  @@map("service")
+}
+
+model ServiceInputField {
+  id         Int     @id @default(autoincrement()) @map("field_id")
+  serviceId  Int     @map("service_id")
+  fieldName  String  @map("field_name")
+  fieldType  String  @map("field_type")
+  isRequired Boolean @map("is_required")
+  service    Service @relation(fields: [serviceId], references: [id])
+
+  @@map("service_input_field")
+}
+
+model Payment {
+  id              Int                    @id @default(autoincrement()) @map("payment_id")
+  walletId        Int                    @map("wallet_id")
+  serviceId       Int                    @map("service_id")
+  agentId         Int?                   @map("agent_id")
+  idempotencyKey  String                 @unique @map("idempotency_key")
+  billAmount      Decimal                @map("bill_amount") @db.Decimal(12, 2)
+  serviceFee      Decimal                @map("service_fee") @db.Decimal(12, 2)
+  totalAmount     Decimal                @map("total_amount") @db.Decimal(12, 2)
+  agentCommission Decimal                @map("agent_commission") @db.Decimal(12, 2)
+  status          PaymentStatus
+  billerReference String?                @map("biller_reference")
+  createdAt       DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+  wallet          Wallet                 @relation(fields: [walletId], references: [id])
+  service         Service                @relation(fields: [serviceId], references: [id])
+  agent           Agent?                 @relation(fields: [agentId], references: [id])
+  ledgerEntries   LedgerEntry[]
+  statusHistory   PaymentStatusHistory[]
+  billerCallbacks BillerCallback[]
+  refundRequests  RefundRequest[]
+  notifications   Notification[]
+
+  @@map("payment")
+}
+
+model PaymentStatusHistory {
+  id        Int            @id @default(autoincrement()) @map("history_id")
+  paymentId Int            @map("payment_id")
+  oldStatus PaymentStatus? @map("old_status")
+  newStatus PaymentStatus  @map("new_status")
+  changedAt DateTime       @default(now()) @map("changed_at") @db.Timestamptz(6)
+  payment   Payment        @relation(fields: [paymentId], references: [id])
+
+  @@map("payment_status_history")
+}
+
+model BillerCallback {
+  id              Int            @id @default(autoincrement()) @map("callback_id")
+  paymentId       Int            @map("payment_id")
+  externalEventId String         @unique @map("external_event_id")
+  callbackStatus  CallbackStatus @map("callback_status")
+  receivedAt      DateTime       @default(now()) @map("received_at") @db.Timestamptz(6)
+  payment         Payment        @relation(fields: [paymentId], references: [id])
+
+  @@map("biller_callback")
+}
+
+model Agent {
+  id        Int       @id @default(autoincrement()) @map("agent_id")
+  accountId Int       @unique @map("account_id")
+  account   Account   @relation(fields: [accountId], references: [id])
+  payments  Payment[]
+
+  @@map("agent")
+}
+
+model FeeRule {
+  id        Int     @id @default(autoincrement()) @map("fee_rule_id")
+  serviceId Int     @map("service_id")
+  feeType   FeeType @map("fee_type")
+  feeValue  Decimal @map("fee_value") @db.Decimal(12, 4)
+  service   Service @relation(fields: [serviceId], references: [id])
+
+  @@map("fee_rule")
+}
+
+model Promotion {
+  id            Int      @id @default(autoincrement()) @map("promotion_id")
+  billerId      Int      @map("biller_id")
+  discountValue Decimal  @map("discount_value") @db.Decimal(12, 4)
+  startDate     DateTime @map("start_date") @db.Timestamptz(6)
+  endDate       DateTime @map("end_date") @db.Timestamptz(6)
+  isActive      Boolean  @map("is_active")
+  biller        Biller   @relation(fields: [billerId], references: [id])
+
+  @@map("promotion")
+}
+
+model RefundRequest {
+  id               Int                 @id @default(autoincrement()) @map("refund_request_id")
+  paymentId        Int                 @map("payment_id")
+  supportAccountId Int                 @map("support_account_id")
+  amount           Decimal             @db.Decimal(12, 2)
+  reason           String
+  status           RefundRequestStatus
+  createdAt        DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  payment          Payment             @relation(fields: [paymentId], references: [id])
+  supportAccount   Account             @relation("RefundReviewer", fields: [supportAccountId], references: [id])
+
+  @@map("refund_request")
+}
+
+model Notification {
+  id             Int                        @id @default(autoincrement()) @map("notification_id")
+  accountId      Int                        @map("account_id")
+  paymentId      Int?                       @map("payment_id")
+  channel        NotificationChannel
+  message        String                     @db.Text
+  deliveryStatus NotificationDeliveryStatus @map("delivery_status")
+  retryCount     Int                        @default(0) @map("retry_count")
+  createdAt      DateTime                   @default(now()) @map("created_at") @db.Timestamptz(6)
+  account        Account                    @relation(fields: [accountId], references: [id])
+  payment        Payment?                   @relation(fields: [paymentId], references: [id])
+
+  @@map("notification")
+}
