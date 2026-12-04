@@ -1,7 +1,14 @@
 import { INestApplication } from '@nestjs/common';
-import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 
 export function setupSwagger(app: INestApplication): void {
+  let swagger: any;
+  try {
+    swagger = eval('require')('@nestjs/swagger');
+  } catch {
+    return;
+  }
+
+  const { DocumentBuilder, SwaggerModule } = swagger;
   const config = new DocumentBuilder()
     .setTitle('PayLink API')
     .setDescription('PayLink Backend API Documentation')
