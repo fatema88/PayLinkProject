@@ -1,15 +1,17 @@
 import { jest } from '@jest/globals';
 import { Test, TestingModule } from '@nestjs/testing';
-import { AppModule } from '../app.module';
 import { PrismaService } from './prisma.service';
 
 describe('PrismaService', () => {
   let module: TestingModule;
   const originalDatabaseUrl = process.env['DATABASE_URL'];
+  const originalJwtSecret = process.env['JWT_SECRET'];
 
   beforeEach(async () => {
     process.env['DATABASE_URL'] =
       'postgresql://test:test@localhost:5432/paylink_test';
+    process.env['JWT_SECRET'] = 'test-jwt-secret-with-at-least-32-bytes';
+    const { AppModule } = await import('../app.module');
 
     module = await Test.createTestingModule({
       imports: [AppModule],
@@ -22,6 +24,11 @@ describe('PrismaService', () => {
       delete process.env['DATABASE_URL'];
     } else {
       process.env['DATABASE_URL'] = originalDatabaseUrl;
+    }
+    if (originalJwtSecret === undefined) {
+      delete process.env['JWT_SECRET'];
+    } else {
+      process.env['JWT_SECRET'] = originalJwtSecret;
     }
   });
 
