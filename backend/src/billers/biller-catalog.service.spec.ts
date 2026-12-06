@@ -4,6 +4,89 @@ import type { AuthenticatedAccount } from '../auth/auth.types';
 import { BillerCatalogService } from './biller-catalog.service';
 
 describe('BillerCatalogService', () => {
+  it('creates a service with required fields and audits the admin action', async () => {
+    const createdService = {
+      id: 21,
+      billerId: 12,
+      serviceName: 'Water bills',
+      minAmount: { toFixed: () => '5.00' },
+      maxAmount: { toFixed: () => '10000.00' },
+      status: 'Active',
+      inputFields: [
+        { fieldName: 'accountNumber', fieldType: 'string', isRequired: true },
+      ],
+    };
+    const createService = jest
+      .fn<(...args: unknown[]) => Promise<unknown>>()
+      .mockResolvedValue(createdService);
+    const createAuditRecord = jest
+      .fn<(...args: unknown[]) => Promise<unknown>>()
+      .mockResolvedValue({ id: 31 });
+    const transaction = {
+      service: { create: createService },
+      auditRecord: { create: createAuditRecord },
+    };
+    const transactionRunner = jest
+      .fn<
+        (operation: (tx: typeof transaction) => Promise<unknown>) =>
+          Promise<unknown>
+      >()
+      .mockImplementation(async (operation) => operation(transaction));
+    const service = new BillerCatalogService({
+      $transaction: transactionRunner,
+    } as unknown as PrismaService);
+    const admin = { id: 4, accountType: 'Admin' } as AuthenticatedAccount;
+
+    await expect(
+      service.createService(admin, 12, {
+        serviceName: 'Water bills',
+        minAmount: '5.00',
+        maxAmount: '10000.00',
+        inputFields: [
+          { fieldName: 'accountNumber', fieldType: 'string', isRequired: true },
+        ],
+      }),
+    ).resolves.toEqual({
+      id: 21,
+      billerId: 12,
+      serviceName: 'Water bills',
+      minAmount: '5.00',
+      maxAmount: '10000.00',
+      status: 'Active',
+      inputFields: [
+        { fieldName: 'accountNumber', fieldType: 'string', isRequired: true },
+      ],
+    });
+    expect(createService).toHaveBeenCalledWith({
+      data: {
+        billerId: 12,
+        serviceName: 'Water bills',
+        minAmount: '5.00',
+        maxAmount: '10000.00',
+        status: 'Active',
+        inputFields: {
+          create: [
+            {
+              fieldName: 'accountNumber',
+              fieldType: 'string',
+              isRequired: true,
+            },
+          ],
+        },
+      },
+      select: expect.any(Object),
+    });
+    expect(createAuditRecord).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          actorAccountId: admin.id,
+          action: 'SERVICE_CREATED',
+          entityId: 21,
+        }),
+      }),
+    );
+  });
+
   it('returns an active service with amount limits and input fields', async () => {
     const findUnique = jest
       .fn<(...args: unknown[]) => Promise<unknown>>()
