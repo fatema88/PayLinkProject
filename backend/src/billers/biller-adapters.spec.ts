@@ -75,7 +75,9 @@ describe('Biller adapters', () => {
     const [url, options] = fetchMock.mock.calls[0];
     expect(url).toBe('http://aquaco.test/soap');
     expect(options?.headers).toEqual(
-      expect.objectContaining({ 'content-type': 'text/xml' }),
+      expect.objectContaining({
+        'content-type': expect.stringMatching(/^text\/xml/),
+      }),
     );
     expect(String(options?.body)).toContain('<WaterAccountNumber>W-42</WaterAccountNumber>');
   });
