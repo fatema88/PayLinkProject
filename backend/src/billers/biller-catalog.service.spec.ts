@@ -4,19 +4,61 @@ import type { AuthenticatedAccount } from '../auth/auth.types';
 import { BillerCatalogService } from './biller-catalog.service';
 
 describe('BillerCatalogService', () => {
+  it('returns an active service with amount limits and input fields', async () => {
+    const findUnique = jest
+      .fn<(...args: unknown[]) => Promise<unknown>>()
+      .mockResolvedValue({
+        id: 7,
+        billerId: 1,
+        serviceName: 'Electricity',
+        status: 'Active',
+        minAmount: { toFixed: () => '5.00' },
+        maxAmount: { toFixed: () => '10000.00' },
+        inputFields: [
+          { fieldName: 'meterNumber', fieldType: 'string', isRequired: true },
+        ],
+      });
+    const service = new BillerCatalogService({
+      service: { findUnique },
+    } as unknown as PrismaService);
+
+    await expect(service.getService(7)).resolves.toEqual({
+      id: 7,
+      billerId: 1,
+      serviceName: 'Electricity',
+      minAmount: '5.00',
+      maxAmount: '10000.00',
+      inputFields: [
+        { fieldName: 'meterNumber', fieldType: 'string', isRequired: true },
+      ],
+    });
+    expect(findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 7, status: 'Active' },
+      }),
+    );
+  });
+
   it('creates a biller for an admin and records the action atomically', async () => {
-    const createBiller = jest.fn().mockResolvedValue({
+    const createBiller = jest
+      .fn<(...args: unknown[]) => Promise<unknown>>()
+      .mockResolvedValue({
       id: 12,
       name: 'AquaCo',
       status: 'Active',
     });
-    const createAuditRecord = jest.fn().mockResolvedValue({ id: 30 });
+    const createAuditRecord = jest
+      .fn<(...args: unknown[]) => Promise<unknown>>()
+      .mockResolvedValue({ id: 30 });
     const transaction = {
       biller: { create: createBiller },
       auditRecord: { create: createAuditRecord },
     };
     const transactionRunner = jest
-      .fn()
+      .fn<
+        (operation: (tx: typeof transaction) => Promise<unknown>) =>
+          Promise<unknown>
+      >()
       .mockImplementation(
         async (operation: (tx: typeof transaction) => Promise<unknown>) =>
           operation(transaction),
@@ -48,7 +90,9 @@ describe('BillerCatalogService', () => {
   });
 
   it('returns an active biller with its active services', async () => {
-    const findUnique = jest.fn().mockResolvedValue({
+    const findUnique = jest
+      .fn<(...args: unknown[]) => Promise<unknown>>()
+      .mockResolvedValue({
       id: 1,
       name: 'ElectroCo',
       status: 'Active',
@@ -94,7 +138,9 @@ describe('BillerCatalogService', () => {
   });
 
   it('lists active billers with active services and their required fields', async () => {
-    const findMany = jest.fn().mockResolvedValue([
+    const findMany = jest
+      .fn<(...args: unknown[]) => Promise<unknown>>()
+      .mockResolvedValue([
       {
         id: 1,
         name: 'ElectroCo',
