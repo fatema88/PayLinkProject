@@ -36,6 +36,11 @@ const config: Config = {
     'libs/**/*.(t|j)s',
     'apps/**/*.(t|j)s',
   ],
+  coverageThreshold: {
+    './src/billers/biller-catalog.service.ts': {
+      lines: 70,
+    },
+  },
   coverageDirectory: './coverage',
   testEnvironment: 'node',
 };
