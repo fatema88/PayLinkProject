@@ -4,6 +4,7 @@ import {
   ElectroCoAdapter,
   TopUpNetAdapter,
 } from './biller-adapters';
+import { BillerAdapterFactory } from './biller-adapter.factory';
 
 describe('Biller adapters', () => {
   const fetchMock = jest.spyOn(globalThis, 'fetch');
@@ -109,5 +110,13 @@ describe('Biller adapters', () => {
       reference: 'PAY-88',
       callback_url: 'http://paylink.test/callbacks/topupnet',
     });
+  });
+
+  it('selects an adapter by biller catalog name', () => {
+    const factory = new BillerAdapterFactory();
+
+    expect(factory.forBiller('ElectroCo')).toBeInstanceOf(ElectroCoAdapter);
+    expect(factory.forBiller('AquaCo')).toBeInstanceOf(AquaCoAdapter);
+    expect(factory.forBiller('TopUpNet')).toBeInstanceOf(TopUpNetAdapter);
   });
 });
