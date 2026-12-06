@@ -7,6 +7,14 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import type { AuthenticatedAccount } from '../auth/auth.types';
 
+const INPUT_FIELDS_SELECT = {
+  select: {
+    fieldName: true,
+    fieldType: true,
+    isRequired: true,
+  },
+} as const;
+
 @Injectable()
 export class BillerCatalogService {
   constructor(private readonly prisma: PrismaService) {}
@@ -67,13 +75,7 @@ export class BillerCatalogService {
           minAmount: true,
           maxAmount: true,
           status: true,
-          inputFields: {
-            select: {
-              fieldName: true,
-              fieldType: true,
-              isRequired: true,
-            },
-          },
+          inputFields: INPUT_FIELDS_SELECT,
         },
       });
       await transaction.auditRecord.create({
@@ -183,13 +185,7 @@ export class BillerCatalogService {
           minAmount: true,
           maxAmount: true,
           status: true,
-          inputFields: {
-            select: {
-              fieldName: true,
-              fieldType: true,
-              isRequired: true,
-            },
-          },
+          inputFields: INPUT_FIELDS_SELECT,
         },
       });
       await transaction.auditRecord.create({
@@ -219,13 +215,7 @@ export class BillerCatalogService {
           minAmount: true,
           maxAmount: true,
           status: true,
-          inputFields: {
-            select: {
-              fieldName: true,
-              fieldType: true,
-              isRequired: true,
-            },
-          },
+          inputFields: INPUT_FIELDS_SELECT,
         },
       });
       await transaction.auditRecord.create({
@@ -256,13 +246,7 @@ export class BillerCatalogService {
             serviceName: true,
             minAmount: true,
             maxAmount: true,
-            inputFields: {
-              select: {
-                fieldName: true,
-                fieldType: true,
-                isRequired: true,
-              },
-            },
+            inputFields: INPUT_FIELDS_SELECT,
           },
         },
       },
@@ -284,13 +268,7 @@ export class BillerCatalogService {
         serviceName: true,
         minAmount: true,
         maxAmount: true,
-        inputFields: {
-          select: {
-            fieldName: true,
-            fieldType: true,
-            isRequired: true,
-          },
-        },
+        inputFields: INPUT_FIELDS_SELECT,
       },
     });
 
@@ -322,13 +300,7 @@ export class BillerCatalogService {
         minAmount: true,
         maxAmount: true,
         status: true,
-        inputFields: {
-          select: {
-            fieldName: true,
-            fieldType: true,
-            isRequired: true,
-          },
-        },
+        inputFields: INPUT_FIELDS_SELECT,
       },
       orderBy: { serviceName: 'asc' },
     });
@@ -351,13 +323,7 @@ export class BillerCatalogService {
             serviceName: true,
             minAmount: true,
             maxAmount: true,
-            inputFields: {
-              select: {
-                fieldName: true,
-                fieldType: true,
-                isRequired: true,
-              },
-            },
+            inputFields: INPUT_FIELDS_SELECT,
           },
         },
       },
