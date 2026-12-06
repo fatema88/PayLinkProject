@@ -1,8 +1,52 @@
 import { jest } from '@jest/globals';
 import { PrismaService } from '../prisma/prisma.service';
+import type { AuthenticatedAccount } from '../auth/auth.types';
 import { BillerCatalogService } from './biller-catalog.service';
 
 describe('BillerCatalogService', () => {
+  it('creates a biller for an admin and records the action atomically', async () => {
+    const createBiller = jest.fn().mockResolvedValue({
+      id: 12,
+      name: 'AquaCo',
+      status: 'Active',
+    });
+    const createAuditRecord = jest.fn().mockResolvedValue({ id: 30 });
+    const transaction = {
+      biller: { create: createBiller },
+      auditRecord: { create: createAuditRecord },
+    };
+    const transactionRunner = jest
+      .fn()
+      .mockImplementation(
+        async (operation: (tx: typeof transaction) => Promise<unknown>) =>
+          operation(transaction),
+      );
+    const service = new BillerCatalogService({
+      $transaction: transactionRunner,
+    } as unknown as PrismaService);
+    const admin = { id: 4, accountType: 'Admin' } as AuthenticatedAccount;
+
+    await expect(service.createBiller(admin, { name: 'AquaCo' })).resolves.toEqual({
+      id: 12,
+      name: 'AquaCo',
+      status: 'Active',
+    });
+    expect(createBiller).toHaveBeenCalledWith({
+      data: { name: 'AquaCo', status: 'Active' },
+      select: { id: true, name: true, status: true },
+    });
+    expect(createAuditRecord).toHaveBeenCalledWith({
+      data: {
+        actorAccountId: admin.id,
+        action: 'BILLER_CREATED',
+        entityType: 'Biller',
+        entityId: 12,
+        reason: 'biller_created',
+        details: { name: 'AquaCo', status: 'Active' },
+      },
+    });
+  });
+
   it('returns an active biller with its active services', async () => {
     const findUnique = jest.fn().mockResolvedValue({
       id: 1,
