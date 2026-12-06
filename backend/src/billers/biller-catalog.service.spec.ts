@@ -4,6 +4,46 @@ import type { AuthenticatedAccount } from '../auth/auth.types';
 import { BillerCatalogService } from './biller-catalog.service';
 
 describe('BillerCatalogService', () => {
+  it('lists active services only for an active biller', async () => {
+    const findMany = jest
+      .fn<(...args: unknown[]) => Promise<unknown>>()
+      .mockResolvedValue([
+        {
+          id: 7,
+          billerId: 1,
+          serviceName: 'Electricity',
+          minAmount: { toFixed: () => '5.00' },
+          maxAmount: { toFixed: () => '10000.00' },
+          status: 'Active',
+          inputFields: [],
+        },
+      ]);
+    const service = new BillerCatalogService({
+      service: { findMany },
+    } as unknown as PrismaService);
+
+    await expect(service.listBillerServices(1)).resolves.toEqual([
+      {
+        id: 7,
+        billerId: 1,
+        serviceName: 'Electricity',
+        minAmount: '5.00',
+        maxAmount: '10000.00',
+        status: 'Active',
+        inputFields: [],
+      },
+    ]);
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          billerId: 1,
+          status: 'Active',
+          biller: { status: 'Active' },
+        },
+      }),
+    );
+  });
+
   it('updates biller metadata and audits the admin action', async () => {
     const updatedBiller = { id: 12, name: 'AquaCo Egypt', status: 'Active' };
     const updateBiller = jest
