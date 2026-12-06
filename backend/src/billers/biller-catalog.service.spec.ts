@@ -4,6 +4,132 @@ import type { AuthenticatedAccount } from '../auth/auth.types';
 import { BillerCatalogService } from './biller-catalog.service';
 
 describe('BillerCatalogService', () => {
+  it('updates biller metadata and audits the admin action', async () => {
+    const updatedBiller = { id: 12, name: 'AquaCo Egypt', status: 'Active' };
+    const updateBiller = jest
+      .fn<(...args: unknown[]) => Promise<unknown>>()
+      .mockResolvedValue(updatedBiller);
+    const createAuditRecord = jest
+      .fn<(...args: unknown[]) => Promise<unknown>>()
+      .mockResolvedValue({ id: 32 });
+    const transaction = {
+      biller: { update: updateBiller },
+      auditRecord: { create: createAuditRecord },
+    };
+    const transactionRunner = jest
+      .fn<
+        (operation: (tx: typeof transaction) => Promise<unknown>) =>
+          Promise<unknown>
+      >()
+      .mockImplementation(async (operation) => operation(transaction));
+    const service = new BillerCatalogService({
+      $transaction: transactionRunner,
+    } as unknown as PrismaService);
+    const admin = { id: 4, accountType: 'Admin' } as AuthenticatedAccount;
+
+    await expect(
+      service.updateBiller(admin, 12, { name: 'AquaCo Egypt' }),
+    ).resolves.toEqual(updatedBiller);
+    expect(updateBiller).toHaveBeenCalledWith({
+      where: { id: 12 },
+      data: { name: 'AquaCo Egypt' },
+      select: { id: true, name: true, status: true },
+    });
+    expect(createAuditRecord).toHaveBeenCalled();
+  });
+
+  it('updates service data and audits the admin action', async () => {
+    const updatedService = {
+      id: 21,
+      billerId: 12,
+      serviceName: 'Water service',
+      minAmount: { toFixed: () => '5.00' },
+      maxAmount: { toFixed: () => '10000.00' },
+      status: 'Active',
+      inputFields: [],
+    };
+    const updateService = jest
+      .fn<(...args: unknown[]) => Promise<unknown>>()
+      .mockResolvedValue(updatedService);
+    const createAuditRecord = jest
+      .fn<(...args: unknown[]) => Promise<unknown>>()
+      .mockResolvedValue({ id: 33 });
+    const transaction = {
+      service: { update: updateService },
+      auditRecord: { create: createAuditRecord },
+    };
+    const transactionRunner = jest
+      .fn<
+        (operation: (tx: typeof transaction) => Promise<unknown>) =>
+          Promise<unknown>
+      >()
+      .mockImplementation(async (operation) => operation(transaction));
+    const service = new BillerCatalogService({
+      $transaction: transactionRunner,
+    } as unknown as PrismaService);
+    const admin = { id: 4, accountType: 'Admin' } as AuthenticatedAccount;
+
+    await expect(
+      service.updateService(admin, 21, { serviceName: 'Water service' }),
+    ).resolves.toMatchObject({
+      id: 21,
+      serviceName: 'Water service',
+      minAmount: '5.00',
+      maxAmount: '10000.00',
+      status: 'Active',
+    });
+    expect(updateService).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 21 },
+        data: { serviceName: 'Water service' },
+      }),
+    );
+    expect(createAuditRecord).toHaveBeenCalled();
+  });
+
+  it('disables a service instead of deleting its historical record', async () => {
+    const updateService = jest
+      .fn<(...args: unknown[]) => Promise<unknown>>()
+      .mockResolvedValue({
+        id: 21,
+        billerId: 12,
+        serviceName: 'Water service',
+        minAmount: { toFixed: () => '5.00' },
+        maxAmount: { toFixed: () => '10000.00' },
+        status: 'Inactive',
+        inputFields: [],
+      });
+    const createAuditRecord = jest
+      .fn<(...args: unknown[]) => Promise<unknown>>()
+      .mockResolvedValue({ id: 34 });
+    const transaction = {
+      service: { update: updateService },
+      auditRecord: { create: createAuditRecord },
+    };
+    const transactionRunner = jest
+      .fn<
+        (operation: (tx: typeof transaction) => Promise<unknown>) =>
+          Promise<unknown>
+      >()
+      .mockImplementation(async (operation) => operation(transaction));
+    const service = new BillerCatalogService({
+      $transaction: transactionRunner,
+    } as unknown as PrismaService);
+    const admin = { id: 4, accountType: 'Admin' } as AuthenticatedAccount;
+
+    await expect(service.disableService(admin, 21)).resolves.toMatchObject({
+      id: 21,
+      status: 'Inactive',
+    });
+    expect(updateService).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 21 },
+        data: { status: 'Inactive' },
+      }),
+    );
+    expect(createAuditRecord).toHaveBeenCalled();
+  });
+
   it('creates a service with required fields and audits the admin action', async () => {
     const createdService = {
       id: 21,
