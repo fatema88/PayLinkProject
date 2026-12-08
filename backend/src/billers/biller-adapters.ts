@@ -23,7 +23,7 @@ export interface BillerPaymentResult {
   reason?: string;
 }
 
-export interface BillerAdapter {
+export interface BillerAdapterStrategy {
   inquire(request: BillerInquiryRequest): Promise<BillerInquiryResult>;
   pay(request: BillerPaymentRequest): Promise<BillerPaymentResult>;
 }
@@ -42,9 +42,11 @@ export class BillerUnavailableError extends Error {
   }
 }
 
-export class ElectroCoAdapter implements BillerAdapter {
+export class ElectroCoAdapter implements BillerAdapterStrategy {
   async inquire(request: BillerInquiryRequest): Promise<BillerInquiryResult> {
-    const body = JSON.stringify({ meter_id: requiredField(request, 'meterNumber') });
+    const body = JSON.stringify({
+      meter_id: requiredField(request, 'meterNumber'),
+    });
     const response = await signedJsonRequest(
       'ElectroCo',
       endpoint('ELECTROCO_BASE_URL', 'http://electroco:4100'),
@@ -77,12 +79,11 @@ export class ElectroCoAdapter implements BillerAdapter {
       '/v2/payments',
       body,
     );
-    const result = await readJson(response);
-    return normalizePaymentResult(result, 'ElectroCo');
+    return normalizePaymentResult(await readJson(response), 'ElectroCo');
   }
 }
 
-export class AquaCoAdapter implements BillerAdapter {
+export class AquaCoAdapter implements BillerAdapterStrategy {
   private readonly parser = new XMLParser({
     ignoreAttributes: true,
     parseTagValue: false,
@@ -90,22 +91,23 @@ export class AquaCoAdapter implements BillerAdapter {
   });
 
   async inquire(request: BillerInquiryRequest): Promise<BillerInquiryResult> {
-    const accountNumber = requiredField(request, 'waterAccountNumber');
     const xml = soapEnvelope(
       'Inquiry',
-      `<WaterAccountNumber>${escapeXml(accountNumber)}</WaterAccountNumber>`,
+      `<WaterAccountNumber>${escapeXml(requiredField(request, 'waterAccountNumber'))}</WaterAccountNumber>`,
     );
     const response = await postXml(
       'AquaCo',
       endpoint('AQUACO_BASE_URL', 'http://aquaco:4200'),
       xml,
     );
-    const parsed = this.parser.parse(await response.text()) as unknown;
+    const parsed: unknown = this.parser.parse(await response.text());
     const found = findXmlValue(parsed, 'Found');
     if (found !== 'true') {
       return {
         found: false,
-        reason: optionalString(findXmlValue(parsed, 'Message')) ?? 'No water bill was found.',
+        reason:
+          optionalString(findXmlValue(parsed, 'Message')) ??
+          'No water bill was found.',
       };
     }
     const amount = findXmlValue(parsed, 'Amount');
@@ -120,10 +122,9 @@ export class AquaCoAdapter implements BillerAdapter {
   }
 
   async pay(request: BillerPaymentRequest): Promise<BillerPaymentResult> {
-    const accountNumber = requiredField(request, 'waterAccountNumber');
     const xml = soapEnvelope(
       'Payment',
-      `<WaterAccountNumber>${escapeXml(accountNumber)}</WaterAccountNumber>` +
+      `<WaterAccountNumber>${escapeXml(requiredField(request, 'waterAccountNumber'))}</WaterAccountNumber>` +
         `<Amount>${escapeXml(request.amount)}</Amount>` +
         `<Reference>${escapeXml(request.reference)}</Reference>`,
     );
@@ -132,7 +133,7 @@ export class AquaCoAdapter implements BillerAdapter {
       endpoint('AQUACO_BASE_URL', 'http://aquaco:4200'),
       xml,
     );
-    const parsed = this.parser.parse(await response.text()) as unknown;
+    const parsed: unknown = this.parser.parse(await response.text());
     return normalizePaymentResult(
       {
         status: findXmlValue(parsed, 'Status'),
@@ -144,7 +145,7 @@ export class AquaCoAdapter implements BillerAdapter {
   }
 }
 
-export class TopUpNetAdapter implements BillerAdapter {
+export class TopUpNetAdapter implements BillerAdapterStrategy {
   async inquire(request: BillerInquiryRequest): Promise<BillerInquiryResult> {
     const response = await postJson(
       'TopUpNet',
@@ -252,10 +253,7 @@ async function request(
       signal: AbortSignal.timeout(timeoutMs()),
     });
     if (!response.ok) {
-      throw new BillerUnavailableError(
-        billerName,
-        `HTTP ${response.status}.`,
-      );
+      throw new BillerUnavailableError(billerName, `HTTP ${response.status}.`);
     }
     return response;
   } catch (error) {
@@ -299,7 +297,8 @@ function normalizePaymentResult(
     return {
       status: 'Failed',
       billerReference,
-      reason: optionalString(result['message']) ?? `${billerName} refused the payment.`,
+      reason:
+        optionalString(result['message']) ?? `${billerName} refused the payment.`,
     };
   }
   throw new BillerUnavailableError(billerName, 'Unexpected payment response.');

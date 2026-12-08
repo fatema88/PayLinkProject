@@ -124,7 +124,13 @@ describe('BillerCatalogService', () => {
         data: { serviceName: 'Water service' },
       }),
     );
-    expect(createAuditRecord).toHaveBeenCalled();
+    expect(createAuditRecord).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          details: { serviceName: 'Water service' },
+        }),
+      }),
+    );
   });
 
   it('disables a service instead of deleting its historical record', async () => {

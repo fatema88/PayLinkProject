@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import type { AuthenticatedAccount } from '../auth/auth.types';
+import type { Prisma } from '../../generated/prisma/client';
 
 const INPUT_FIELDS_SELECT = {
   select: {
@@ -144,6 +145,7 @@ export class BillerCatalogService {
     ensureAdmin(actor);
     const body = asRecord(input);
     const data: Record<string, unknown> = {};
+    let auditInputFields: ReturnType<typeof parseInputFields> | undefined;
     if (body['serviceName'] !== undefined) {
       data['serviceName'] = parseName(body['serviceName'], 'serviceName');
     }
@@ -165,14 +167,32 @@ export class BillerCatalogService {
       }
     }
     if (body['inputFields'] !== undefined) {
+      auditInputFields = parseInputFields(body['inputFields']);
       data['inputFields'] = {
         deleteMany: {},
-        create: parseInputFields(body['inputFields']),
+        create: auditInputFields,
       };
     }
     if (Object.keys(data).length === 0) {
       throw new BadRequestException('At least one service field is required.');
     }
+    const auditDetails: Prisma.InputJsonObject = {
+      ...(typeof data['serviceName'] === 'string'
+        ? { serviceName: data['serviceName'] }
+        : {}),
+      ...(typeof data['status'] === 'string'
+        ? { status: data['status'] }
+        : {}),
+      ...(typeof data['minAmount'] === 'string'
+        ? { minAmount: data['minAmount'] }
+        : {}),
+      ...(typeof data['maxAmount'] === 'string'
+        ? { maxAmount: data['maxAmount'] }
+        : {}),
+      ...(auditInputFields === undefined
+        ? {}
+        : { inputFields: auditInputFields }),
+    };
 
     return this.prisma.$transaction(async (transaction) => {
       const service = await transaction.service.update({
@@ -195,7 +215,7 @@ export class BillerCatalogService {
           entityType: 'Service',
           entityId: serviceId,
           reason: 'service_updated',
-          details: data,
+          details: auditDetails,
         },
       });
       return serializeService(service);

@@ -9,8 +9,21 @@ services:
       - "3000:3000"
     env_file:
       - .env
+    environment:
+      DATABASE_URL: postgresql://paylink:${POSTGRES_PASSWORD:-Fatema_2006}@db:5432/paylink
+      ELECTROCO_BASE_URL: http://electroco:4100
+      ELECTROCO_SIGNING_SECRET: ${ELECTROCO_SIGNING_SECRET:-local-electroco-secret}
+      AQUACO_BASE_URL: http://aquaco:4200
+      TOPUPNET_BASE_URL: http://topupnet:4300
+      TOPUPNET_CALLBACK_URL: http://app:3000/callbacks/topupnet
     depends_on:
       db:
+        condition: service_healthy
+      electroco:
+        condition: service_healthy
+      aquaco:
+        condition: service_healthy
+      topupnet:
         condition: service_healthy
 
   db:
@@ -18,7 +31,7 @@ services:
     container_name: paylink-db
     environment:
       POSTGRES_USER: paylink
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-Fatema_2006}
       POSTGRES_DB: paylink
     ports:
       - "5432:5432"
@@ -29,6 +42,60 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+
+  electroco:
+    build:
+      context: ./backend/mocks/billers
+      dockerfile: Dockerfile
+    environment:
+      BILLER_KIND: ElectroCo
+      PORT: 4100
+      ELECTROCO_SIGNING_SECRET: ${ELECTROCO_SIGNING_SECRET:-local-electroco-secret}
+      MOCK_DELAY_MS: ${ELECTROCO_MOCK_DELAY_MS:-0}
+      MOCK_FAIL_PAYMENTS: ${ELECTROCO_MOCK_FAIL_PAYMENTS:-false}
+    ports:
+      - "4100:4100"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:4100/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  aquaco:
+    build:
+      context: ./backend/mocks/billers
+      dockerfile: Dockerfile
+    environment:
+      BILLER_KIND: AquaCo
+      PORT: 4200
+      MOCK_DELAY_MS: ${AQUACO_MOCK_DELAY_MS:-2500}
+      MOCK_FAIL_PAYMENTS: ${AQUACO_MOCK_FAIL_PAYMENTS:-false}
+    ports:
+      - "4200:4200"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:4200/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  topupnet:
+    build:
+      context: ./backend/mocks/billers
+      dockerfile: Dockerfile
+    environment:
+      BILLER_KIND: TopUpNet
+      PORT: 4300
+      MOCK_DELAY_MS: ${TOPUPNET_MOCK_DELAY_MS:-0}
+      TOPUPNET_CALLBACK_DELAY_MS: ${TOPUPNET_CALLBACK_DELAY_MS:-1000}
+      TOPUPNET_DUPLICATE_CALLBACK: ${TOPUPNET_DUPLICATE_CALLBACK:-false}
+      TOPUPNET_FINAL_STATUS: ${TOPUPNET_FINAL_STATUS:-success}
+    ports:
+      - "4300:4300"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:4300/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
 volumes:
   postgres_data:

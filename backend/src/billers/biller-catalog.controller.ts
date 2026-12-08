@@ -9,11 +9,16 @@ import {
   Post,
 } from '@nestjs/common';
 import { CurrentUser } from '@nestjs/authentication';
-import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ApiOperation,
+         ApiTags,
+         ApiBearerAuth,
+
+ } from '@nestjs/swagger';
 import type { AuthenticatedAccount } from '../auth/auth.types';
 import { BillerCatalogService } from './biller-catalog.service';
 
 @ApiTags('billers')
+@ApiBearerAuth('JWT-auth')
 @Controller()
 export class BillerCatalogController {
   constructor(private readonly billerCatalogService: BillerCatalogService) {}

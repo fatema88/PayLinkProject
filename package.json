@@ -1,0 +1,6 @@
+{
+  "dependencies": {
+    "@nestjs/authentication": "^1.0.0",
+    "@nestjs/swagger": "^12.1.3"
+  }
+}
