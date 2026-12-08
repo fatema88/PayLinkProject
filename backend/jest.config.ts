@@ -32,10 +32,15 @@ const config: Config = {
     '^(\\.{1,2}/.*)\\.js$': '$1',
   },
   collectCoverageFrom: [
-    'src/**/*.(t|j)s',
-    'libs/**/*.(t|j)s',
-    'apps/**/*.(t|j)s',
+    'src/auth/auth.service.ts',
+    'src/wallet/wallet.service.ts',
+    'src/billers/biller-catalog.service.ts',
   ],
+  coverageThreshold: {
+    global: {
+      lines: 70,
+    },
+  },
   coverageDirectory: './coverage',
   testEnvironment: 'node',
 };

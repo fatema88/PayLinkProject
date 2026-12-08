@@ -35,5 +35,5 @@ jobs:
       - name: Run lint
         run: npm run lint
 
-      - name: Run tests
-        run: npm test -- --runInBand
+      - name: Run tests and report coverage
+        run: npm run test:cov -- --runInBand
