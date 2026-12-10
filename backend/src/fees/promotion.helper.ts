@@ -1,4 +1,4 @@
-import type { Prisma } from '../../generated/prisma/client';
+import { Prisma } from '../../generated/prisma/client';
 
 export interface PromotionDetails {
   billerId: number;
@@ -8,18 +8,25 @@ export interface PromotionDetails {
 }
 
 export function isPromotionActive(
-  _promotion: PromotionDetails,
-  _billerId: number,
-  _now: Date,
+  promotion: PromotionDetails,
+  billerId: number,
+  now: Date,
 ): boolean {
-  throw new Error('Not implemented');
+  return (
+    promotion.isActive &&
+    promotion.billerId === billerId &&
+    now >= promotion.startDate &&
+    now <= promotion.endDate
+  );
 }
 
 export function calculatePromotionalFee(
-  _normalFee: Prisma.Decimal,
-  _promotion: PromotionDetails,
-  _billerId: number,
-  _now: Date,
+  normalFee: Prisma.Decimal,
+  promotion: PromotionDetails,
+  billerId: number,
+  now: Date,
 ): Prisma.Decimal {
-  throw new Error('Not implemented');
+  return isPromotionActive(promotion, billerId, now)
+    ? new Prisma.Decimal('0')
+    : normalFee;
 }
