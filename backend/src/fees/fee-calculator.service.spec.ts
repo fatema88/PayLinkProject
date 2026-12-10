@@ -146,6 +146,14 @@ describe('FeeCalculatorService', () => {
       new Date('2026-12-11T12:00:00Z'),
     );
     expect(fee.toFixed(2)).toBe('0.00');
+    expect(promotionFindFirst).toHaveBeenCalledWith({
+      where: {
+        billerId: 7,
+        isActive: true,
+        startDate: { lte: new Date('2026-12-11T12:00:00Z') },
+        endDate: { gte: new Date('2026-12-11T12:00:00Z') },
+      },
+    });
   });
 
   it('does not make the fee zero for an expired promotion', async () => {

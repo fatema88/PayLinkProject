@@ -38,6 +38,8 @@ export class FeeCalculatorService {
       where: {
         billerId: service.billerId,
         isActive: true,
+        startDate: { lte: now },
+        endDate: { gte: now },
       },
     });
 
