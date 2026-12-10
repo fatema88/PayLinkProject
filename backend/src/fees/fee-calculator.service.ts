@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '../../generated/prisma/client';
 import { FeeType } from '../../generated/prisma/enums';
 import { PrismaService } from '../prisma/prisma.service';
@@ -18,10 +18,13 @@ export class FeeCalculatorService {
   ): Promise<Prisma.Decimal> {
     const feeRule = await this.prisma.feeRule.findFirst({
       where: { serviceId },
+      orderBy: { id: 'desc' },
     });
 
     if (!feeRule) {
-      throw new Error(`No FeeRule configured for service ${serviceId}`);
+      throw new NotFoundException(
+        `No FeeRule configured for service ${serviceId}`,
+      );
     }
 
     const fee = this.calculateRuleFee(feeRule, amount);
@@ -31,7 +34,7 @@ export class FeeCalculatorService {
     });
 
     if (!service) {
-      return fee;
+      throw new NotFoundException(`Service ${serviceId} not found`);
     }
 
     const promotion = await this.prisma.promotion.findFirst({
