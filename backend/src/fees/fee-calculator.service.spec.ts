@@ -1,3 +1,4 @@
+import { NotFoundException } from '@nestjs/common';
 import { jest } from '@jest/globals';
 import { Prisma } from '../../generated/prisma/client';
 import { FeeType } from '../../generated/prisma/enums';
@@ -186,5 +187,17 @@ describe('FeeCalculatorService', () => {
     await expect(
       service.calculateFee(10, new Prisma.Decimal('150.00')),
     ).rejects.toThrow('No FeeRule configured for service 10');
+  });
+
+  it('throws NotFoundException when the service does not exist', async () => {
+    serviceFindUnique.mockResolvedValue(null);
+    feeRuleFindFirst.mockResolvedValue({
+      feeType: FeeType.Fixed,
+      feeValue: new Prisma.Decimal('2.50'),
+    });
+
+    await expect(
+      service.calculateFee(10, new Prisma.Decimal('150.00')),
+    ).rejects.toBeInstanceOf(NotFoundException);
   });
 });
