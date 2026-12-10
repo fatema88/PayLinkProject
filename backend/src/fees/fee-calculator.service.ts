@@ -1,16 +1,80 @@
 import { Injectable } from '@nestjs/common';
-import type { Prisma } from '../../generated/prisma/client';
+import { Prisma } from '../../generated/prisma/client';
+import { FeeType } from '../../generated/prisma/enums';
 import { PrismaService } from '../prisma/prisma.service';
+import { calculatePromotionalFee } from './promotion.helper';
+import { FixedFeeStrategy } from './strategies/fixed-fee.strategy';
+import { PercentageFeeStrategy } from './strategies/percentage-fee.strategy';
+import { TieredFeeStrategy } from './strategies/tiered-fee.strategy';
 
 @Injectable()
 export class FeeCalculatorService {
   constructor(private readonly prisma: PrismaService) {}
 
   async calculateFee(
-    _serviceId: number,
-    _amount: Prisma.Decimal,
-    _now = new Date(),
+    serviceId: number,
+    amount: Prisma.Decimal,
+    now = new Date(),
   ): Promise<Prisma.Decimal> {
-    throw new Error('Not implemented');
+    const feeRule = await this.prisma.feeRule.findFirst({
+      where: { serviceId },
+    });
+
+    if (!feeRule) {
+      throw new Error(`No FeeRule configured for service ${serviceId}`);
+    }
+
+    const fee = this.calculateRuleFee(feeRule, amount);
+    const service = await this.prisma.service.findUnique({
+      where: { id: serviceId },
+      select: { billerId: true },
+    });
+
+    if (!service) {
+      return fee;
+    }
+
+    const promotion = await this.prisma.promotion.findFirst({
+      where: {
+        billerId: service.billerId,
+        isActive: true,
+      },
+    });
+
+    if (!promotion) {
+      return fee;
+    }
+
+    return calculatePromotionalFee(
+      fee,
+      {
+        billerId: promotion.billerId,
+        startDate: promotion.startDate,
+        endDate: promotion.endDate,
+        isActive: promotion.isActive,
+      },
+      service.billerId,
+      now,
+    );
+  }
+
+  private calculateRuleFee(
+    feeRule: { feeType: string; feeValue: Prisma.Decimal },
+    amount: Prisma.Decimal,
+  ): Prisma.Decimal {
+    switch (feeRule.feeType) {
+      case FeeType.Fixed:
+        return new FixedFeeStrategy().calculate(amount, feeRule.feeValue);
+      case FeeType.Percentage:
+        return new PercentageFeeStrategy().calculate(
+          amount,
+          feeRule.feeValue,
+          new Prisma.Decimal('1.00'),
+        );
+      case FeeType.Tiered:
+        return new TieredFeeStrategy().calculate(amount, feeRule.feeValue);
+      default:
+        throw new Error(`Unsupported FeeType: ${feeRule.feeType}`);
+    }
   }
 }
