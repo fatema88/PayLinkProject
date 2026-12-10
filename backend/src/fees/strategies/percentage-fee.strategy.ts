@@ -1,13 +1,17 @@
-import type { Prisma } from '../../../generated/prisma/client';
+import { Prisma } from '../../../generated/prisma/client';
 import type { FeeStrategy } from './fee-strategy';
 
 // Pattern: Strategy, because percentage fees encapsulate their own fee calculation rules.
 export class PercentageFeeStrategy implements FeeStrategy {
   calculate(
-    _amount: Prisma.Decimal,
-    _feeValue: Prisma.Decimal,
-    _minFee?: Prisma.Decimal,
+    amount: Prisma.Decimal,
+    feeValue: Prisma.Decimal,
+    minFee?: Prisma.Decimal,
   ): Prisma.Decimal {
-    throw new Error('Not implemented');
+    const percentageFee = amount.mul(feeValue).div(100);
+    const fee =
+      minFee && percentageFee.lessThan(minFee) ? minFee : percentageFee;
+
+    return fee.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
   }
 }
