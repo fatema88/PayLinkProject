@@ -200,4 +200,47 @@ describe('FeeCalculatorService', () => {
       service.calculateFee(10, new Prisma.Decimal('150.00')),
     ).rejects.toBeInstanceOf(NotFoundException);
   });
+
+  it('uses the FeeRule minimum fee for percentage calculations', async () => {
+    mockService('Mobile Top-Up');
+    feeRuleFindFirst.mockResolvedValue({
+      feeType: FeeType.Percentage,
+      feeValue: new Prisma.Decimal('1.5'),
+      minFee: new Prisma.Decimal('3.00'),
+      tierThreshold: null,
+      tierHighValue: null,
+    });
+    promotionFindFirst.mockResolvedValue(null);
+
+    const fee = await service.calculateFee(
+      10,
+      new Prisma.Decimal('20.00'),
+    );
+
+    expect(fee.toFixed(2)).toBe('3.00');
+  });
+
+  it('uses the FeeRule threshold and high value for tiered calculations', async () => {
+    mockService('Internet');
+    feeRuleFindFirst.mockResolvedValue({
+      feeType: FeeType.Tiered,
+      feeValue: new Prisma.Decimal('2.00'),
+      minFee: null,
+      tierThreshold: new Prisma.Decimal('300.00'),
+      tierHighValue: new Prisma.Decimal('6.00'),
+    });
+    promotionFindFirst.mockResolvedValue(null);
+
+    const feeAtThreshold = await service.calculateFee(
+      10,
+      new Prisma.Decimal('300.00'),
+    );
+    const feeAboveThreshold = await service.calculateFee(
+      10,
+      new Prisma.Decimal('300.01'),
+    );
+
+    expect(feeAtThreshold.toFixed(2)).toBe('2.00');
+    expect(feeAboveThreshold.toFixed(2)).toBe('6.00');
+  });
 });
