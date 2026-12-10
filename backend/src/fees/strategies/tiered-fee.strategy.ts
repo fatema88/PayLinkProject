@@ -1,6 +1,9 @@
-import type { Prisma } from '../../../generated/prisma/client';
-import { Prisma as PrismaRuntime } from '../../../generated/prisma/client';
-import type { FeeStrategy } from './fee-strategy';
+import { Prisma } from '../../../generated/prisma/client';
+import { roundFee, type FeeStrategy } from './fee-strategy';
+
+const TIER_LIMIT = new Prisma.Decimal('200.00');
+const LOWER_TIER_FEE = new Prisma.Decimal('2.00');
+const UPPER_TIER_FEE = new Prisma.Decimal('4.00');
 
 export class TieredFeeStrategy implements FeeStrategy {
   calculate(
@@ -8,10 +11,10 @@ export class TieredFeeStrategy implements FeeStrategy {
     _feeValue: Prisma.Decimal,
     _minFee?: Prisma.Decimal,
   ): Prisma.Decimal {
-    const upperTierLimit = new PrismaRuntime.Decimal('200.00');
+    const fee = amount.lessThanOrEqualTo(TIER_LIMIT)
+      ? LOWER_TIER_FEE
+      : UPPER_TIER_FEE;
 
-    return amount.lessThanOrEqualTo(upperTierLimit)
-      ? new PrismaRuntime.Decimal('2.00')
-      : new PrismaRuntime.Decimal('4.00');
+    return roundFee(fee);
   }
 }

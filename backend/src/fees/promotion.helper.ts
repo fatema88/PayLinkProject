@@ -1,5 +1,7 @@
 import { Prisma } from '../../generated/prisma/client';
 
+const ZERO_FEE = new Prisma.Decimal('0');
+
 export interface PromotionDetails {
   billerId: number;
   startDate: Date;
@@ -27,6 +29,6 @@ export function calculatePromotionalFee(
   now: Date,
 ): Prisma.Decimal {
   return isPromotionActive(promotion, billerId, now)
-    ? new Prisma.Decimal('0')
+    ? ZERO_FEE
     : normalFee;
 }
