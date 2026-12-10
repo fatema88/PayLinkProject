@@ -1,5 +1,5 @@
-import { Prisma } from '../../../generated/prisma/client';
-import type { FeeStrategy } from './fee-strategy';
+import type { Prisma } from '../../../generated/prisma/client';
+import { roundFee, type FeeStrategy } from './fee-strategy';
 
 // Pattern: Strategy, because percentage fees encapsulate their own fee calculation rules.
 export class PercentageFeeStrategy implements FeeStrategy {
@@ -12,6 +12,6 @@ export class PercentageFeeStrategy implements FeeStrategy {
     const fee =
       minFee && percentageFee.lessThan(minFee) ? minFee : percentageFee;
 
-    return fee.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    return roundFee(fee);
   }
 }
