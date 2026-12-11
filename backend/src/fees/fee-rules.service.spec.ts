@@ -16,8 +16,10 @@ interface FeeRuleTransaction {
   feeRule: {
     create: AsyncMock;
     update: AsyncMock;
+    findUnique: AsyncMock;
     delete: AsyncMock;
   };
+  service: { findUnique: AsyncMock };
   auditRecord: { create: AsyncMock };
 }
 
@@ -43,12 +45,17 @@ describe('FeeRulesService', () => {
       feeRule: {
         create: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
         update: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
+        findUnique: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
         delete: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
+      },
+      service: {
+        findUnique: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
       },
       auditRecord: {
         create: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
       },
     };
+    transaction.service.findUnique.mockResolvedValue({ id: 7 });
     transactionRunner = jest
       .fn<(operation: TransactionOperation) => Promise<unknown>>()
       .mockImplementation((operation) => operation(transaction));
@@ -97,6 +104,35 @@ describe('FeeRulesService', () => {
       data: input,
     });
     expect(transaction.auditRecord.create).toHaveBeenCalled();
+  });
+
+  it('rejects creation when the referenced service does not exist', async () => {
+    transaction.service.findUnique.mockResolvedValue(null);
+
+    await expect(
+      service.createFeeRule(admin, {
+        serviceId: 99,
+        feeType: FeeType.Fixed,
+        feeValue: new Prisma.Decimal('2.50'),
+      }),
+    ).rejects.toBeInstanceOf(NotFoundException);
+
+    expect(transaction.feeRule.create).not.toHaveBeenCalled();
+    expect(transaction.auditRecord.create).not.toHaveBeenCalled();
+  });
+
+  it('converts a service foreign-key race into NotFoundException', async () => {
+    transaction.feeRule.create.mockRejectedValue(
+      Object.assign(new Error('Foreign key constraint'), { code: 'P2003' }),
+    );
+
+    await expect(
+      service.createFeeRule(admin, {
+        serviceId: 7,
+        feeType: FeeType.Fixed,
+        feeValue: new Prisma.Decimal('2.50'),
+      }),
+    ).rejects.toBeInstanceOf(NotFoundException);
   });
 
   it('rejects create requests from non-admin actors', async () => {
@@ -171,16 +207,51 @@ describe('FeeRulesService', () => {
       serviceId: 7,
       feeType: FeeType.Fixed,
       feeValue: new Prisma.Decimal('2.50'),
+      minFee: null,
+      tierThreshold: null,
+      tierHighValue: null,
     };
+    transaction.feeRule.findUnique.mockResolvedValue({
+      serviceId: deletedRule.serviceId,
+      feeType: deletedRule.feeType,
+      feeValue: deletedRule.feeValue,
+      minFee: deletedRule.minFee,
+      tierThreshold: deletedRule.tierThreshold,
+      tierHighValue: deletedRule.tierHighValue,
+    });
     transaction.feeRule.delete.mockResolvedValue(deletedRule);
     transaction.auditRecord.create.mockResolvedValue({ id: 20 });
 
     await expect(service.deleteFeeRule(admin, 10)).resolves.toEqual(
       deletedRule,
     );
+    expect(transaction.feeRule.findUnique).toHaveBeenCalledWith({
+      where: { id: 10 },
+      select: {
+        serviceId: true,
+        feeType: true,
+        feeValue: true,
+        minFee: true,
+        tierThreshold: true,
+        tierHighValue: true,
+      },
+    });
     expect(transaction.feeRule.delete).toHaveBeenCalledWith({
       where: { id: 10 },
     });
-    expect(transaction.auditRecord.create).toHaveBeenCalled();
+    expect(transaction.auditRecord.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        action: 'FEE_RULE_DELETED',
+        entityId: 10,
+        details: {
+          serviceId: 7,
+          feeType: FeeType.Fixed,
+          feeValue: '2.5',
+          minFee: null,
+          tierThreshold: null,
+          tierHighValue: null,
+        },
+      }),
+    });
   });
 });
