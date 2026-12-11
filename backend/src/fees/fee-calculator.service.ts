@@ -64,7 +64,13 @@ export class FeeCalculatorService {
   }
 
   private calculateRuleFee(
-    feeRule: { feeType: string; feeValue: Prisma.Decimal },
+    feeRule: {
+      feeType: string;
+      feeValue: Prisma.Decimal;
+      minFee?: Prisma.Decimal | null;
+      tierThreshold?: Prisma.Decimal | null;
+      tierHighValue?: Prisma.Decimal | null;
+    },
     amount: Prisma.Decimal,
   ): Prisma.Decimal {
     switch (feeRule.feeType) {
@@ -74,10 +80,16 @@ export class FeeCalculatorService {
         return new PercentageFeeStrategy().calculate(
           amount,
           feeRule.feeValue,
-          new Prisma.Decimal('1.00'),
+          feeRule.minFee ?? undefined,
         );
       case FeeType.Tiered:
-        return new TieredFeeStrategy().calculate(amount, feeRule.feeValue);
+        return new TieredFeeStrategy().calculate(
+          amount,
+          feeRule.feeValue,
+          undefined,
+          feeRule.tierThreshold,
+          feeRule.tierHighValue,
+        );
       default:
         throw new Error(`Unsupported FeeType: ${feeRule.feeType}`);
     }

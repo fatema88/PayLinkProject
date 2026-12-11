@@ -87,6 +87,7 @@ describe('FeeCalculatorService', () => {
     feeRuleFindFirst.mockResolvedValue({
       feeType: FeeType.Percentage,
       feeValue: new Prisma.Decimal('1.5'),
+      minFee: new Prisma.Decimal('1.00'),
     });
     promotionFindFirst.mockResolvedValue(null);
 
@@ -101,7 +102,9 @@ describe('FeeCalculatorService', () => {
     mockService('Internet');
     feeRuleFindFirst.mockResolvedValue({
       feeType: FeeType.Tiered,
-      feeValue: new Prisma.Decimal('0'),
+      feeValue: new Prisma.Decimal('2'),
+      tierThreshold: new Prisma.Decimal('200'),
+      tierHighValue: new Prisma.Decimal('4'),
     });
     promotionFindFirst.mockResolvedValue(null);
 
@@ -116,7 +119,9 @@ describe('FeeCalculatorService', () => {
     mockService('Internet');
     feeRuleFindFirst.mockResolvedValue({
       feeType: FeeType.Tiered,
-      feeValue: new Prisma.Decimal('0'),
+      feeValue: new Prisma.Decimal('2'),
+      tierThreshold: new Prisma.Decimal('200'),
+      tierHighValue: new Prisma.Decimal('4'),
     });
     promotionFindFirst.mockResolvedValue(null);
 

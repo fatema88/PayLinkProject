@@ -5,6 +5,8 @@ export interface FeeStrategy {
     amount: Prisma.Decimal,
     feeValue: Prisma.Decimal,
     minFee?: Prisma.Decimal,
+    tierThreshold?: Prisma.Decimal | null,
+    tierHighValue?: Prisma.Decimal | null,
   ): Prisma.Decimal;
 }
 

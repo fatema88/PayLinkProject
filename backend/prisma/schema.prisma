@@ -232,11 +232,14 @@ model Agent {
 }
 
 model FeeRule {
-  id        Int     @id @default(autoincrement()) @map("fee_rule_id")
-  serviceId Int     @map("service_id")
-  feeType   FeeType @map("fee_type")
-  feeValue  Decimal @map("fee_value") @db.Decimal(12, 4)
-  service   Service @relation(fields: [serviceId], references: [id])
+  id             Int      @id @default(autoincrement()) @map("fee_rule_id")
+  serviceId      Int      @map("service_id")
+  feeType        FeeType  @map("fee_type")
+  feeValue       Decimal  @map("fee_value") @db.Decimal(12, 4)
+  minFee         Decimal? @map("min_fee") @db.Decimal(12, 4)
+  tierThreshold  Decimal? @map("tier_threshold") @db.Decimal(12, 4)
+  tierHighValue  Decimal? @map("tier_high_value") @db.Decimal(12, 4)
+  service        Service  @relation(fields: [serviceId], references: [id])
 
   @@map("fee_rule")
 }

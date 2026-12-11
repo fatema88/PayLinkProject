@@ -14,7 +14,10 @@ describe('TieredFeeStrategy', () => {
       strategy
         .calculate(
           new Prisma.Decimal(amount),
-          new Prisma.Decimal('0'),
+          new Prisma.Decimal('2'),
+          undefined,
+          new Prisma.Decimal('200'),
+          new Prisma.Decimal('4'),
         )
         .toFixed(2),
     ).toBe(expectedFee);
