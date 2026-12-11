@@ -93,6 +93,8 @@ model Account {
   refundRequests    RefundRequest[]   @relation("RefundReviewer")
   notifications     Notification[]
   auditRecords      AuditRecord[]
+  customerInquiries  BillInquiry[]    @relation("BillInquiryCustomer")
+  requestedInquiries BillInquiry[]    @relation("BillInquiryRequester")
 
   @@map("account")
 }
@@ -160,6 +162,7 @@ model Service {
   inputFields ServiceInputField[]
   payments    Payment[]
   feeRules    FeeRule[]
+  billInquiries  BillInquiry[]
 
   @@map("service")
 }
@@ -173,6 +176,31 @@ model ServiceInputField {
   service    Service @relation(fields: [serviceId], references: [id])
 
   @@map("service_input_field")
+}
+
+model BillInquiry {
+  id                    Int      @id @default(autoincrement()) @map("bill_inquiry_id")
+  customerAccountId     Int      @map("customer_account_id")
+  requestingAccountId   Int      @map("requesting_account_id")
+  serviceId             Int      @map("service_id")
+  providerName          String   @map("provider_name")
+  billAmount            Decimal  @map("bill_amount") @db.Decimal(12, 2)
+  serviceFee            Decimal  @map("service_fee") @db.Decimal(12, 2)
+  totalAmount           Decimal  @map("total_amount") @db.Decimal(12, 2)
+  billerReference       String?  @map("biller_reference")
+  inputFingerprint      String   @map("input_fingerprint") @db.Char(64)
+  fingerprintKeyVersion Int      @default(1) @map("fingerprint_key_version")
+  createdAt             DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  expiresAt             DateTime @map("expires_at") @db.Timestamptz(6)
+
+  customer       Account @relation("BillInquiryCustomer", fields: [customerAccountId], references: [id], onDelete: Restrict)
+  requestingUser Account @relation("BillInquiryRequester", fields: [requestingAccountId], references: [id], onDelete: Restrict)
+  service        Service @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+
+  @@index([customerAccountId, expiresAt])
+  @@index([requestingAccountId, expiresAt])
+  @@index([serviceId])
+  @@map("bill_inquiry")
 }
 
 model Payment {

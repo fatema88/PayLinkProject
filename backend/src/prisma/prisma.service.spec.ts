@@ -6,11 +6,15 @@ describe('PrismaService', () => {
   let module: TestingModule;
   const originalDatabaseUrl = process.env['DATABASE_URL'];
   const originalJwtSecret = process.env['JWT_SECRET'];
+  const originalBillInquiryFingerprintSecret =
+    process.env['BILL_INQUIRY_FINGERPRINT_SECRET'];
 
   beforeEach(async () => {
     process.env['DATABASE_URL'] =
       'postgresql://test:test@localhost:5432/paylink_test';
     process.env['JWT_SECRET'] = 'test-jwt-secret-with-at-least-32-bytes';
+    process.env['BILL_INQUIRY_FINGERPRINT_SECRET'] =
+      'test-bill-inquiry-fingerprint-secret';
     const { AppModule } = await import('../app.module');
 
     module = await Test.createTestingModule({
@@ -29,6 +33,12 @@ describe('PrismaService', () => {
       delete process.env['JWT_SECRET'];
     } else {
       process.env['JWT_SECRET'] = originalJwtSecret;
+    }
+    if (originalBillInquiryFingerprintSecret === undefined) {
+      delete process.env['BILL_INQUIRY_FINGERPRINT_SECRET'];
+    } else {
+      process.env['BILL_INQUIRY_FINGERPRINT_SECRET'] =
+        originalBillInquiryFingerprintSecret;
     }
   });
 

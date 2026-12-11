@@ -55,6 +55,12 @@ bytes. Generate one with `openssl rand -base64 32` and set it in
 so set it there as well when running the app in Docker. Do not commit either
 `.env` file.
 
+Bill Inquiry also requires a dedicated `BILL_INQUIRY_FINGERPRINT_SECRET`
+containing at least 32 UTF-8 bytes. Configure it in your local `backend/.env`
+or repository-root `.env` when running through Docker Compose. Keep it separate
+from `JWT_SECRET` and all biller signing secrets. Use a securely generated local
+value or a deployment secret store, and never commit the actual secret value.
+
 ## Authentication API
 
 - `POST /auth/register` accepts `name`, `email`, `phone`, `password` (12 to 128
