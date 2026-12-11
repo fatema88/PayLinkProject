@@ -5,6 +5,8 @@ import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { AuthModule } from './auth/auth.module';
 import { BillersModule } from './billers/billers.module';
+import { BillInquiriesModule } from './bill-inquiries/bill-inquiries.module';
+import { validateBillInquiryFingerprintSecret } from './bill-inquiries/bill-inquiry-fingerprint';
 import { FeesModule } from './fees/fees.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { WalletModule } from './wallet/wallet.module';
@@ -13,6 +15,9 @@ const jwtSecret = process.env.JWT_SECRET;
 if (!jwtSecret || Buffer.byteLength(jwtSecret, 'utf8') < 32) {
   throw new Error('JWT_SECRET must be configured with at least 32 bytes.');
 }
+validateBillInquiryFingerprintSecret(
+  process.env['BILL_INQUIRY_FINGERPRINT_SECRET'],
+);
 
 @Module({
   imports: [
@@ -28,6 +33,7 @@ if (!jwtSecret || Buffer.byteLength(jwtSecret, 'utf8') < 32) {
     PrismaModule,
     AuthModule,
     BillersModule,
+    BillInquiriesModule,
     FeesModule,
     WalletModule,
   ],
