@@ -16,6 +16,17 @@ export class FeeCalculatorService {
     amount: Prisma.Decimal,
     now = new Date(),
   ): Promise<Prisma.Decimal> {
+    const feeRule = await this.getFeeRule(serviceId);
+    const fee = this.calculateRuleFee(feeRule, amount);
+    const billerId = await this.getServiceBillerId(serviceId);
+    const promotion = await this.findActivePromotion(billerId, now);
+
+    return promotion
+      ? calculatePromotionalFee(fee, promotion, billerId, now)
+      : fee;
+  }
+
+  private async getFeeRule(serviceId: number) {
     const feeRule = await this.prisma.feeRule.findFirst({
       where: { serviceId },
       orderBy: { id: 'desc' },
@@ -27,7 +38,10 @@ export class FeeCalculatorService {
       );
     }
 
-    const fee = this.calculateRuleFee(feeRule, amount);
+    return feeRule;
+  }
+
+  private async getServiceBillerId(serviceId: number): Promise<number> {
     const service = await this.prisma.service.findUnique({
       where: { id: serviceId },
       select: { billerId: true },
@@ -37,30 +51,18 @@ export class FeeCalculatorService {
       throw new NotFoundException(`Service ${serviceId} not found`);
     }
 
-    const promotion = await this.prisma.promotion.findFirst({
+    return service.billerId;
+  }
+
+  private findActivePromotion(billerId: number, now: Date) {
+    return this.prisma.promotion.findFirst({
       where: {
-        billerId: service.billerId,
+        billerId,
         isActive: true,
         startDate: { lte: now },
         endDate: { gte: now },
       },
     });
-
-    if (!promotion) {
-      return fee;
-    }
-
-    return calculatePromotionalFee(
-      fee,
-      {
-        billerId: promotion.billerId,
-        startDate: promotion.startDate,
-        endDate: promotion.endDate,
-        isActive: promotion.isActive,
-      },
-      service.billerId,
-      now,
-    );
   }
 
   private calculateRuleFee(
