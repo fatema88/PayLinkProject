@@ -83,6 +83,23 @@ describe('FeeRulesService', () => {
     expect(findMany).toHaveBeenCalled();
   });
 
+  it('rejects non-admin access to fee-rule list, update, and delete operations', async () => {
+    await expect(service.listFeeRules(nonAdmin)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    await expect(
+      service.updateFeeRule(nonAdmin, 10, {
+        feeValue: new Prisma.Decimal('2.50'),
+      }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.deleteFeeRule(nonAdmin, 10)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+
+    expect(findMany).not.toHaveBeenCalled();
+    expect(transactionRunner).not.toHaveBeenCalled();
+  });
+
   it('creates a fee rule with all configured values and writes an AuditRecord', async () => {
     const input = {
       serviceId: 7,
@@ -201,6 +218,38 @@ describe('FeeRulesService', () => {
     ).rejects.toBeInstanceOf(NotFoundException);
   });
 
+  it('rejects an updated rule whose persisted fee value is negative', async () => {
+    transaction.feeRule.update.mockResolvedValue({
+      id: 10,
+      feeType: FeeType.Fixed,
+      feeValue: new Prisma.Decimal('-0.01'),
+    });
+
+    await expect(
+      service.updateFeeRule(admin, 10, {
+        feeValue: new Prisma.Decimal('1.00'),
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(transaction.auditRecord.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects an update that leaves a tiered rule without both tier values', async () => {
+    transaction.feeRule.update.mockResolvedValue({
+      id: 10,
+      feeType: FeeType.Tiered,
+      feeValue: new Prisma.Decimal('2.00'),
+      tierThreshold: null,
+      tierHighValue: new Prisma.Decimal('4.00'),
+    });
+
+    await expect(
+      service.updateFeeRule(admin, 10, {
+        feeType: FeeType.Tiered,
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(transaction.auditRecord.create).not.toHaveBeenCalled();
+  });
+
   it('deletes a fee rule and writes an AuditRecord', async () => {
     const deletedRule = {
       id: 10,
@@ -253,5 +302,34 @@ describe('FeeRulesService', () => {
         },
       }),
     });
+  });
+
+  it('throws NotFoundException when deleting a missing fee rule', async () => {
+    transaction.feeRule.findUnique.mockResolvedValue(null);
+
+    await expect(service.deleteFeeRule(admin, 99)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    expect(transaction.feeRule.delete).not.toHaveBeenCalled();
+    expect(transaction.auditRecord.create).not.toHaveBeenCalled();
+  });
+
+  it('converts a concurrent delete race into NotFoundException', async () => {
+    transaction.feeRule.findUnique.mockResolvedValue({
+      serviceId: 7,
+      feeType: FeeType.Fixed,
+      feeValue: new Prisma.Decimal('2.50'),
+      minFee: null,
+      tierThreshold: null,
+      tierHighValue: null,
+    });
+    transaction.feeRule.delete.mockRejectedValue(
+      Object.assign(new Error('Record not found'), { code: 'P2025' }),
+    );
+
+    await expect(service.deleteFeeRule(admin, 10)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    expect(transaction.auditRecord.create).not.toHaveBeenCalled();
   });
 });

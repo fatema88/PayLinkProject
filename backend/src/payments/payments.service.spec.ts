@@ -54,6 +54,7 @@ describe('PaymentsService', () => {
   let adapterPay: AsyncMock;
   let idempotencyFindUnique: AsyncMock;
   let idempotencyCreate: AsyncMock;
+  let idempotencyDelete: AsyncMock;
   let inquiryFindFirst: AsyncMock;
   let walletHold: AsyncMock;
   let walletCapture: AsyncMock;
@@ -134,6 +135,7 @@ describe('PaymentsService', () => {
     adapterPay = jest.fn<(...args: unknown[]) => Promise<unknown>>();
     idempotencyFindUnique = jest.fn<(...args: unknown[]) => Promise<unknown>>();
     idempotencyCreate = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+    idempotencyDelete = jest.fn<(...args: unknown[]) => Promise<unknown>>();
     inquiryFindFirst = jest.fn<(...args: unknown[]) => Promise<unknown>>();
     walletHold = jest.fn<(...args: unknown[]) => Promise<unknown>>();
     walletCapture = jest.fn<(...args: unknown[]) => Promise<unknown>>();
@@ -179,7 +181,7 @@ describe('PaymentsService', () => {
       paymentIdempotency: {
         findUnique: idempotencyFindUnique,
         create: idempotencyCreate,
-        delete: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
+        delete: idempotencyDelete,
       },
       billInquiry: { findFirst: inquiryFindFirst },
       paymentStatusHistory: { create: paymentHistoryCreate },
@@ -762,6 +764,21 @@ describe('PaymentsService', () => {
       service.createRefundRequest(customer, 51, { reason: 'Refund' }),
     ).rejects.toBeInstanceOf(ConflictException);
     expect(refundRequestCreate).not.toHaveBeenCalled();
+  });
+
+  it('rejects refund requests for a payment timestamp in the future', async () => {
+    rawQuery.mockResolvedValue([{ payment_id: 51 }]);
+    transactionPaymentFindFirst.mockResolvedValue({
+      ...refundablePayment(),
+      createdAt: new Date(Date.now() + 1_000),
+    });
+
+    await expect(
+      service.createRefundRequest(customer, 51, { reason: 'Refund' }),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(refundRequestCreate).not.toHaveBeenCalled();
+    expect(walletCapture).not.toHaveBeenCalled();
+    expect(walletRelease).not.toHaveBeenCalled();
   });
 
   it('rejects a second refund request for the same payment', async () => {
@@ -1406,6 +1423,54 @@ describe('PaymentsService', () => {
       },
       include: { payment: true },
     });
+    expect(adapterPay).toHaveBeenCalledTimes(1);
+  });
+
+  it('accepts a payment exactly at the 30-day refund eligibility boundary', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-12-12T12:00:00.000Z'));
+    rawQuery.mockResolvedValue([{ payment_id: 51 }]);
+    transactionPaymentFindFirst.mockResolvedValue({
+      ...refundablePayment(),
+      createdAt: new Date('2026-11-12T12:00:00.000Z'),
+    });
+
+    try {
+      await expect(
+        service.createRefundRequest(customer, 51, { reason: 'Refund' }),
+      ).resolves.toMatchObject({ status: 'Pending' });
+    } finally {
+      jest.useRealTimers();
+    }
+
+    expect(refundRequestCreate).toHaveBeenCalledTimes(1);
+    expect(paymentUpdate).not.toHaveBeenCalled();
+    expect(walletCapture).not.toHaveBeenCalled();
+    expect(walletRelease).not.toHaveBeenCalled();
+  });
+
+  it('expires an idempotency record at its 24-hour boundary and treats the key as new', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-12-12T12:00:00.000Z'));
+    idempotencyFindUnique.mockResolvedValue({
+      id: 2,
+      expiresAt: new Date('2026-12-12T12:00:00.000Z'),
+      requestFingerprint: billInquiryRecord().inputFingerprint,
+      payment: {
+        ...paymentRecord(),
+        status: 'Completed',
+        billInquiryId: 83,
+      },
+    });
+
+    try {
+      await expect(
+        service.createPayment(customer, createInput()),
+      ).resolves.toMatchObject({ status: 'Completed' });
+    } finally {
+      jest.useRealTimers();
+    }
+
+    expect(idempotencyDelete).toHaveBeenCalledWith({ where: { id: 2 } });
+    expect(paymentCreate).toHaveBeenCalledTimes(1);
     expect(adapterPay).toHaveBeenCalledTimes(1);
   });
 

@@ -1,7 +1,10 @@
 import { BadRequestException } from '@nestjs/common';
 import { Prisma } from '../../generated/prisma/client';
 import { FeeType } from '../../generated/prisma/enums';
-import { parseCreateFeeRuleDto } from './fee-rules.dto';
+import {
+  parseCreateFeeRuleDto,
+  parseUpdateFeeRuleDto,
+} from './fee-rules.dto';
 
 describe('parseCreateFeeRuleDto Decimal(12,4) validation', () => {
   function createInput(feeValue: string | Prisma.Decimal) {
@@ -42,5 +45,36 @@ describe('parseCreateFeeRuleDto Decimal(12,4) validation', () => {
     expect(() =>
       parseCreateFeeRuleDto(createInput(new Prisma.Decimal('1.00001'))),
     ).toThrow(BadRequestException);
+  });
+
+  it('accepts a partial update including an explicit null to clear a fee', () => {
+    expect(
+      parseUpdateFeeRuleDto({
+        minFee: null,
+        tierThreshold: '100.0000',
+      }),
+    ).toEqual({
+      minFee: null,
+      tierThreshold: new Prisma.Decimal('100.0000'),
+    });
+  });
+
+  it.each([undefined, null, [], {}, { unknownField: 1 }])(
+    'rejects an empty or invalid update %j',
+    (input) => {
+      expect(() => parseUpdateFeeRuleDto(input)).toThrow(
+        BadRequestException,
+      );
+    },
+  );
+
+  it.each([
+    { feeType: 'Unknown' },
+    { feeValue: '1.00001' },
+    { minFee: '100000000.0000' },
+    { tierThreshold: -1 },
+    { tierHighValue: 'Infinity' },
+  ])('rejects an invalid update field %j', (input) => {
+    expect(() => parseUpdateFeeRuleDto(input)).toThrow(BadRequestException);
   });
 });
