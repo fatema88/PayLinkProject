@@ -1,11 +1,65 @@
 import { BadRequestException } from '@nestjs/common';
 import {
+  parseCreatePaymentInput,
   parseCreateRefundRequestInput,
   parsePaymentId,
   parsePaymentPagination,
 } from './payments.dto';
 
 describe('payment request parsing', () => {
+  it('parses payment requests without altering stable input values', () => {
+    expect(
+      parseCreatePaymentInput({
+        billInquiryId: 83,
+        idempotencyKey: 'same-request',
+        fields: { accountNumber: ' 00123 ' },
+      }),
+    ).toEqual({
+      billInquiryId: 83,
+      idempotencyKey: 'same-request',
+      fields: { accountNumber: ' 00123 ' },
+    });
+  });
+
+  it.each([
+    undefined,
+    null,
+    [],
+    {},
+    { billInquiryId: 0, idempotencyKey: 'key', fields: { account: '1' } },
+    {
+      billInquiryId: Number.MAX_SAFE_INTEGER + 1,
+      idempotencyKey: 'key',
+      fields: { account: '1' },
+    },
+    { billInquiryId: 83, idempotencyKey: ' ', fields: { account: '1' } },
+    {
+      billInquiryId: 83,
+      idempotencyKey: 'x'.repeat(129),
+      fields: { account: '1' },
+    },
+    {
+      billInquiryId: 83,
+      idempotencyKey: 'key\u0000suffix',
+      fields: { account: '1' },
+    },
+    { billInquiryId: 83, idempotencyKey: 'key', fields: {} },
+    { billInquiryId: 83, idempotencyKey: 'key', fields: [] },
+    {
+      billInquiryId: 83,
+      idempotencyKey: 'key',
+      fields: { account: 1 },
+    },
+    {
+      billInquiryId: 83,
+      idempotencyKey: 'key',
+      fields: { account: '1' },
+      amount: '1.00',
+    },
+  ])('rejects invalid payment request %j', (input) => {
+    expect(() => parseCreatePaymentInput(input)).toThrow(BadRequestException);
+  });
+
   it('trims a valid refund reason', () => {
     expect(
       parseCreateRefundRequestInput({ reason: '  Duplicate charge  ' }),

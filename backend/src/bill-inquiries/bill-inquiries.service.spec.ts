@@ -122,6 +122,32 @@ describe('BillInquiriesService', () => {
     expect(adapterForBiller).not.toHaveBeenCalled();
   });
 
+  it('allows configured optional fields to be omitted', async () => {
+    serviceFindUnique.mockResolvedValue(
+      activeService({
+        inputFields: [
+          { fieldName: 'meterNumber', isRequired: true },
+          { fieldName: 'customerNote', isRequired: false },
+        ],
+      }),
+    );
+    inquiryCreate.mockResolvedValue({
+      id: 126,
+      serviceId: 7,
+      billAmount: new Prisma.Decimal('350.00'),
+      serviceFee: new Prisma.Decimal('2.50'),
+      totalAmount: new Prisma.Decimal('352.50'),
+      billerReference: 'provider-ref',
+      expiresAt: new Date('2026-12-11T18:10:00.000Z'),
+    });
+
+    await billInquiriesService.createInquiry(actor, inquiryInput());
+
+    expect(adapterInquiry).toHaveBeenCalledWith({
+      fields: { meterNumber: '123456789' },
+    });
+  });
+
   it.each([
     [{}, 'missing required field'],
     [{ meterNumber: '   ' }, 'empty required field'],
@@ -145,6 +171,27 @@ describe('BillInquiriesService', () => {
     await expect(
       billInquiriesService.createInquiry(actor, inquiryInput()),
     ).resolves.toEqual({ found: false, reason: 'No bill found.' });
+    expect(calculateFee).not.toHaveBeenCalled();
+    expect(inquiryCreate).not.toHaveBeenCalled();
+  });
+
+  it('does not include an absent provider reason in a not-found response', async () => {
+    adapterInquiry.mockResolvedValue({ found: false });
+
+    await expect(
+      billInquiriesService.createInquiry(actor, inquiryInput()),
+    ).resolves.toEqual({ found: false });
+    expect(calculateFee).not.toHaveBeenCalled();
+    expect(inquiryCreate).not.toHaveBeenCalled();
+  });
+
+  it('propagates unexpected adapter errors without persisting an inquiry', async () => {
+    const adapterError = new Error('unexpected adapter failure');
+    adapterInquiry.mockRejectedValue(adapterError);
+
+    await expect(
+      billInquiriesService.createInquiry(actor, inquiryInput()),
+    ).rejects.toBe(adapterError);
     expect(calculateFee).not.toHaveBeenCalled();
     expect(inquiryCreate).not.toHaveBeenCalled();
   });
@@ -218,6 +265,19 @@ describe('BillInquiriesService', () => {
     );
     adapterInquiry.mockResolvedValue({ found: true, amount: '5.00' });
     calculateFee.mockResolvedValue(new Prisma.Decimal('10000000000.00'));
+
+    await expect(
+      billInquiriesService.createInquiry(actor, inquiryInput()),
+    ).rejects.toThrow(
+      new InternalServerErrorException(
+        'The calculated service fee exceeds the supported monetary range.',
+      ),
+    );
+    expect(inquiryCreate).not.toHaveBeenCalled();
+  });
+
+  it('rejects a non-finite calculated service fee without persisting', async () => {
+    calculateFee.mockResolvedValue(new Prisma.Decimal('Infinity'));
 
     await expect(
       billInquiriesService.createInquiry(actor, inquiryInput()),

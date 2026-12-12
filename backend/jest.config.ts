@@ -35,6 +35,10 @@ const config: Config = {
     'src/auth/auth.service.ts',
     'src/wallet/wallet.service.ts',
     'src/billers/biller-catalog.service.ts',
+    'src/fees/**/*.ts',
+    'src/bill-inquiries/**/*.ts',
+    'src/payments/**/*.ts',
+    '!src/**/*.spec.ts',
   ],
   coverageThreshold: {
     global: {
