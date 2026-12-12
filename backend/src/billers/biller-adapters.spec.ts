@@ -257,6 +257,12 @@ describe('Biller adapter strategies', () => {
 		expect(factory.forBiller('AquaCo')).toBeInstanceOf(AquaCoAdapter);
 		expect(factory.forBiller('TopUpNet')).toBeInstanceOf(TopUpNetAdapter);
 	});
+
+	it('correlates TopUpNet callback references to stable PayLink payment IDs', () => {
+		expect(TopUpNetAdapter.paymentIdFromCallbackReference('TOPUP-PAY-51')).toBe(51);
+		expect(TopUpNetAdapter.paymentIdFromCallbackReference('TOPUP-PAY-0')).toBeNull();
+		expect(TopUpNetAdapter.paymentIdFromCallbackReference('TOPUP-PAY-x')).toBeNull();
+	});
 });
 
 function bodyText(body: BodyInit | undefined): string {

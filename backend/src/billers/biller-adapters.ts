@@ -8,6 +8,7 @@ export interface BillerInquiryRequest {
 export interface BillerPaymentRequest extends BillerInquiryRequest {
   reference: string;
   amount: string;
+  signal?: AbortSignal;
 }
 
 export interface BillerInquiryResult {
@@ -25,6 +26,7 @@ export interface BillerPaymentResult {
 
 export interface BillerPaymentStatusRequest {
   reference: string;
+  signal?: AbortSignal;
 }
 
 export interface BillerPaymentStatusResult {
@@ -34,6 +36,7 @@ export interface BillerPaymentStatusResult {
 }
 
 export interface BillerAdapterStrategy {
+  readonly supportsIdempotentSubmission: boolean;
   inquire(request: BillerInquiryRequest): Promise<BillerInquiryResult>;
   pay(request: BillerPaymentRequest): Promise<BillerPaymentResult>;
   getPaymentStatus(
@@ -63,6 +66,10 @@ export class BillerConflictError extends Error {
 }
 
 export class ElectroCoAdapter implements BillerAdapterStrategy {
+  get supportsIdempotentSubmission(): boolean {
+    return process.env['ELECTROCO_IDEMPOTENCY_CONFIRMED'] === 'true';
+  }
+
   async inquire(request: BillerInquiryRequest): Promise<BillerInquiryResult> {
     const body = JSON.stringify({
       meter_id: requiredField(request, 'meterNumber'),
@@ -98,6 +105,7 @@ export class ElectroCoAdapter implements BillerAdapterStrategy {
       endpoint('ELECTROCO_BASE_URL', 'http://electroco:4100'),
       '/v2/payments',
       body,
+      request.signal,
     );
     return normalizePaymentResult(await readJson(response), 'ElectroCo');
   }
@@ -111,12 +119,17 @@ export class ElectroCoAdapter implements BillerAdapterStrategy {
       endpoint('ELECTROCO_BASE_URL', 'http://electroco:4100'),
       '/v2/payment-status',
       body,
+      request.signal,
     );
     return readPaymentStatusJson(response, 'ElectroCo');
   }
 }
 
 export class AquaCoAdapter implements BillerAdapterStrategy {
+  get supportsIdempotentSubmission(): boolean {
+    return process.env['AQUACO_IDEMPOTENCY_CONFIRMED'] === 'true';
+  }
+
   private readonly parser = new XMLParser({
     ignoreAttributes: true,
     parseTagValue: false,
@@ -165,6 +178,7 @@ export class AquaCoAdapter implements BillerAdapterStrategy {
       'AquaCo',
       endpoint('AQUACO_BASE_URL', 'http://aquaco:4200'),
       xml,
+      request.signal,
     );
     const parsed: unknown = this.parser.parse(await response.text());
     return normalizePaymentResult(
@@ -188,6 +202,7 @@ export class AquaCoAdapter implements BillerAdapterStrategy {
       'AquaCo',
       endpoint('AQUACO_BASE_URL', 'http://aquaco:4200'),
       xml,
+      request.signal,
     );
     const responseText = await response.text();
     let parsed: unknown;
@@ -213,6 +228,23 @@ export class AquaCoAdapter implements BillerAdapterStrategy {
 }
 
 export class TopUpNetAdapter implements BillerAdapterStrategy {
+  get supportsIdempotentSubmission(): boolean {
+    return process.env['TOPUPNET_IDEMPOTENCY_CONFIRMED'] === 'true';
+  }
+
+  static providerPaymentReference(paymentId: number): string {
+    return `TOPUP-PAY-${paymentId}`;
+  }
+
+  static paymentIdFromCallbackReference(reference: string): number | null {
+    const match = /^TOPUP-PAY-([1-9]\d*)$/.exec(reference);
+    if (!match?.[1]) {
+      return null;
+    }
+    const paymentId = Number(match[1]);
+    return Number.isSafeInteger(paymentId) ? paymentId : null;
+  }
+
   async inquire(request: BillerInquiryRequest): Promise<BillerInquiryResult> {
     const response = await postJson(
       'TopUpNet',
@@ -247,6 +279,7 @@ export class TopUpNetAdapter implements BillerAdapterStrategy {
           process.env['TOPUPNET_CALLBACK_URL'] ??
           'http://paylink-app:3000/callbacks/topupnet',
       },
+      request.signal,
     );
     const result = await readJson(response);
     if (result['status'] === 'accepted') {
@@ -266,6 +299,7 @@ export class TopUpNetAdapter implements BillerAdapterStrategy {
       endpoint('TOPUPNET_BASE_URL', 'http://topupnet:4300'),
       '/v1/payment-status',
       { reference: requiredReference(request) },
+      request.signal,
     );
     return readPaymentStatusJson(response, 'TopUpNet');
   }
@@ -276,6 +310,7 @@ async function signedJsonRequest(
   baseUrl: string,
   path: string,
   body: string,
+  signal?: AbortSignal,
 ): Promise<Response> {
   const timestamp = Date.now().toString();
   const secret = process.env['ELECTROCO_SIGNING_SECRET'];
@@ -293,7 +328,7 @@ async function signedJsonRequest(
       'x-signature': signature,
     },
     body,
-  });
+  }, signal);
 }
 
 async function postJson(
@@ -301,35 +336,41 @@ async function postJson(
   baseUrl: string,
   path: string,
   body: Record<string, string>,
+  signal?: AbortSignal,
 ): Promise<Response> {
   return request(billerName, `${baseUrl}${path}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
-  });
+  }, signal);
 }
 
 async function postXml(
   billerName: string,
   baseUrl: string,
   body: string,
+  signal?: AbortSignal,
 ): Promise<Response> {
   return request(billerName, `${baseUrl}/soap`, {
     method: 'POST',
     headers: { 'content-type': 'text/xml; charset=utf-8' },
     body,
-  });
+  }, signal);
 }
 
 async function request(
   billerName: string,
   url: string,
   init: RequestInit,
+  signal?: AbortSignal,
 ): Promise<Response> {
   try {
+    const timeoutSignal = AbortSignal.timeout(timeoutMs());
     const response = await fetch(url, {
       ...init,
-      signal: AbortSignal.timeout(timeoutMs()),
+      signal: signal
+        ? AbortSignal.any([signal, timeoutSignal])
+        : timeoutSignal,
     });
     if (response.status === 409) {
       throw new BillerConflictError(billerName);

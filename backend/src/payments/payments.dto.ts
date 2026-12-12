@@ -6,9 +6,38 @@ export interface CreatePaymentInput {
   fields: Record<string, string>;
 }
 
+export interface CreateRefundRequestInput {
+  reason: string;
+}
+
 export interface PaymentPaginationInput {
   page: number;
   limit: number;
+}
+
+const MAX_REFUND_REASON_LENGTH = 1000;
+
+export function parseCreateRefundRequestInput(
+  input: unknown,
+): CreateRefundRequestInput {
+  const body = asRecord(input, 'Request body');
+  if (Object.keys(body).some((key) => key !== 'reason')) {
+    throw new BadRequestException('Only reason is allowed.');
+  }
+
+  const reason = body['reason'];
+  if (
+    typeof reason !== 'string' ||
+    reason.includes('\0') ||
+    reason.trim().length === 0 ||
+    reason.trim().length > MAX_REFUND_REASON_LENGTH
+  ) {
+    throw new BadRequestException(
+      `reason must be a non-empty string of at most ${MAX_REFUND_REASON_LENGTH} characters.`,
+    );
+  }
+
+  return { reason: reason.trim() };
 }
 
 export function parseCreatePaymentInput(input: unknown): CreatePaymentInput {

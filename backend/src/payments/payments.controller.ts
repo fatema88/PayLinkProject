@@ -11,6 +11,7 @@ import {
   parsePaymentId,
   parsePaymentPagination,
   parseCreatePaymentInput,
+  parseCreateRefundRequestInput,
 } from './payments.dto';
 import { PaymentsService } from './payments.service';
 
@@ -44,6 +45,40 @@ export class PaymentsController {
     return this.paymentsService.createPayment(
       actor,
       parseCreatePaymentInput(body),
+    );
+  }
+
+  @Post(':paymentId/refund-requests')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['reason'],
+      additionalProperties: false,
+      properties: {
+        reason: { type: 'string', minLength: 1, maxLength: 1000 },
+      },
+    },
+  })
+  createRefundRequest(
+    @CurrentUser() actor: AuthenticatedAccount | null,
+    @Param('paymentId') paymentId: string,
+    @Body() body: unknown,
+  ) {
+    return this.paymentsService.createRefundRequest(
+      actor,
+      parsePaymentId(paymentId),
+      parseCreateRefundRequestInput(body),
+    );
+  }
+
+  @Get(':paymentId/refund-requests')
+  listRefundRequests(
+    @CurrentUser() actor: AuthenticatedAccount | null,
+    @Param('paymentId') paymentId: string,
+  ) {
+    return this.paymentsService.listRefundRequests(
+      actor,
+      parsePaymentId(paymentId),
     );
   }
 

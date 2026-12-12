@@ -57,14 +57,20 @@ enum FeeType {
 }
 
 enum RefundRequestStatus {
+  Pending
   PendingReview
   Approved
   Rejected
 }
 
-enum CallbackStatus {
-  Success
+enum PaymentDispatchState {
+  Pending
+  Dispatching
+  CheckingStatus
+  AwaitingStatus
+  Completed
   Failed
+  Exhausted
 }
 
 enum NotificationChannel {
@@ -226,6 +232,7 @@ model Payment {
   ledgerEntries   LedgerEntry[]
   statusHistory   PaymentStatusHistory[]
   billerCallbacks BillerCallback[]
+  dispatch        PaymentDispatch?
   refundRequests  RefundRequest[]
   notifications   Notification[]
   idempotency     PaymentIdempotency?
@@ -262,13 +269,36 @@ model PaymentStatusHistory {
 
 model BillerCallback {
   id              Int            @id @default(autoincrement()) @map("callback_id")
-  paymentId       Int            @map("payment_id")
+  paymentId       Int?           @map("payment_id")
   externalEventId String         @unique @map("external_event_id")
-  callbackStatus  CallbackStatus @map("callback_status")
+  providerReference String       @default("") @map("provider_reference")
+  callbackStatus  String         @map("callback_status")
+  processingOutcome String       @default("Applied") @map("processing_outcome")
+  payloadHash     String?        @map("payload_hash") @db.Char(64)
   receivedAt      DateTime       @default(now()) @map("received_at") @db.Timestamptz(6)
-  payment         Payment        @relation(fields: [paymentId], references: [id])
+  payment         Payment?       @relation(fields: [paymentId], references: [id])
 
   @@map("biller_callback")
+}
+
+model PaymentDispatch {
+  id                    Int                  @id @default(autoincrement()) @map("payment_dispatch_id")
+  paymentId             Int                  @unique @map("payment_id")
+  providerName          String               @map("provider_name")
+  encryptedRequest      String               @map("encrypted_request") @db.Text
+  state                 PaymentDispatchState @default(Pending)
+  submissionAttempts    Int                  @default(0) @map("submission_attempts")
+  statusCheckAttempts   Int                  @default(0) @map("status_check_attempts")
+  nextAttemptAt         DateTime             @default(now()) @map("next_attempt_at") @db.Timestamptz(6)
+  leaseExpiresAt        DateTime?            @map("lease_expires_at") @db.Timestamptz(6)
+  leaseToken            String?              @map("lease_token") @db.Uuid
+  lastError             String?              @map("last_error") @db.VarChar(160)
+  createdAt             DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
+  payment               Payment              @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+
+  @@index([state, nextAttemptAt])
+  @@map("payment_dispatch")
 }
 
 model Agent {
@@ -307,14 +337,14 @@ model Promotion {
 
 model RefundRequest {
   id               Int                 @id @default(autoincrement()) @map("refund_request_id")
-  paymentId        Int                 @map("payment_id")
-  supportAccountId Int                 @map("support_account_id")
+  paymentId        Int                 @unique @map("payment_id")
+  supportAccountId Int?                @map("support_account_id")
   amount           Decimal             @db.Decimal(12, 2)
   reason           String
   status           RefundRequestStatus
   createdAt        DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
   payment          Payment             @relation(fields: [paymentId], references: [id])
-  supportAccount   Account             @relation("RefundReviewer", fields: [supportAccountId], references: [id])
+  supportAccount   Account?            @relation("RefundReviewer", fields: [supportAccountId], references: [id])
 
   @@map("refund_request")
 }

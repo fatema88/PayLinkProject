@@ -7,6 +7,16 @@ import { fileURLToPath } from 'node:url';
 
 const biller = process.env.BILLER_KIND;
 const port = Number(process.env.PORT ?? defaultPort(biller));
+const topUpNetCallbackSecret = process.env.TOPUPNET_CALLBACK_SECRET;
+if (
+  biller === 'TopUpNet' &&
+  (!topUpNetCallbackSecret ||
+    Buffer.byteLength(topUpNetCallbackSecret, 'utf8') < 32)
+) {
+  throw new Error(
+    'TOPUPNET_CALLBACK_SECRET must be configured with at least 32 bytes.',
+  );
+}
 const waterBills = new Map();
 const paymentStore = new Map();
 const stateDirectory = resolve(
@@ -233,10 +243,21 @@ async function sendTopUpCallback(callbackUrl, reference) {
   const send = async () => {
     await delay(configuredNumber('TOPUPNET_CALLBACK_DELAY_MS', 1000));
     try {
+      const body = Buffer.from(JSON.stringify(callback), 'utf8');
+      const timestamp = Date.now().toString();
+      const signature = createHmac('sha256', topUpNetCallbackSecret)
+        .update(timestamp)
+        .update('.')
+        .update(body)
+        .digest('hex');
       await fetch(callbackUrl, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(callback),
+        headers: {
+          'content-type': 'application/json',
+          'x-timestamp': timestamp,
+          'x-signature': signature,
+        },
+        body,
       });
     } catch {
       return;

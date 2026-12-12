@@ -43,6 +43,7 @@ const config: Config = {
   },
   coverageDirectory: './coverage',
   testEnvironment: 'node',
+  setupFiles: ['<rootDir>/test/payment-security-env.cjs'],
 };
 
 export default config;
