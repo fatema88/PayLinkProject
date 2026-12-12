@@ -1,10 +1,27 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 
 const biller = process.env.BILLER_KIND;
 const port = Number(process.env.PORT ?? defaultPort(biller));
 const waterBills = new Map();
+const paymentStore = new Map();
+const stateDirectory = resolve(
+  process.env.MOCK_STATE_DIR ?? join(dirname(fileURLToPath(import.meta.url)), '.mock-state', biller ?? 'unknown'),
+);
+const paymentStorePath = join(stateDirectory, 'payments.json');
+
+await loadPaymentStore();
+
+class MockRequestError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'MockRequestError';
+  }
+}
 
 const server = createServer(async (request, response) => {
   if (request.url === '/health') {
@@ -16,17 +33,21 @@ const server = createServer(async (request, response) => {
     const body = await readBody(request);
     switch (biller) {
       case 'ElectroCo':
-        return handleElectroCo(request, response, body);
+        return await handleElectroCo(request, response, body);
       case 'AquaCo':
-        return handleAquaCo(response, body);
+        return await handleAquaCo(response, body);
       case 'TopUpNet':
-        return handleTopUpNet(response, body);
+        return await handleTopUpNet(request, response, body);
       default:
         return sendJson(response, 500, { message: 'Unknown mock biller.' });
     }
   } catch (error) {
-    return sendJson(response, 400, {
-      message: error instanceof Error ? error.message : 'Invalid request.',
+    if (error instanceof MockRequestError) {
+      return sendJson(response, 400, { message: error.message });
+    }
+    console.error('Mock provider request failed.', error);
+    return sendJson(response, 500, {
+      message: 'Mock provider request failed.',
     });
   }
 });
@@ -52,22 +73,54 @@ function handleElectroCo(request, response, rawBody) {
     });
   }
   if (request.url === '/v2/payments') {
-    if (process.env.MOCK_FAIL_PAYMENTS === 'true') {
-      return sendJson(response, 200, {
-        status: 'failed',
-        reference: `ELEC-${body.reference}`,
-        message: 'ElectroCo is configured to refuse payments.',
-      });
-    }
-    return sendJson(response, 200, {
-      status: 'paid',
-      reference: `ELEC-${body.reference}`,
+    const result =
+      process.env.MOCK_FAIL_PAYMENTS === 'true'
+        ? {
+            status: 'failed',
+            reference: `ELEC-${body.reference}`,
+            message: 'ElectroCo is configured to refuse payments.',
+          }
+        : {
+            status: 'paid',
+            reference: `ELEC-${body.reference}`,
+          };
+    return handlePaymentSubmission(response, body.reference, body, {
+      statusCode: 200,
+      contentType: 'application/json',
+      body: result,
+      paymentStatus: result.status,
     });
+  }
+  if (request.url === '/v2/payment-status') {
+    const body = parseJson(rawBody);
+    const payment = paymentStore.get(body.reference);
+    return sendJson(
+      response,
+      200,
+      payment
+        ? {
+            status: payment.paymentStatus,
+            reference: `ELEC-${body.reference}`,
+            ...(payment.reason === undefined ? {} : { message: payment.reason }),
+          }
+        : { status: 'not_found' },
+    );
   }
   return sendJson(response, 404, { message: 'Unknown ElectroCo endpoint.' });
 }
 
 function handleAquaCo(response, xml) {
+  if (xml.includes('<PaymentStatus>')) {
+    const reference = xmlValue(xml, 'Reference');
+    const payment = paymentStore.get(reference);
+    const status = payment ? toAquaStatus(payment.paymentStatus) : 'not_found';
+    const providerReference = payment ? `AQUA-${escapeXml(reference)}` : '';
+    return sendXml(
+      response,
+      `<Envelope><Body><PaymentStatusResponse><Status>${status}</Status>${providerReference ? `<Reference>${providerReference}</Reference>` : ''}</PaymentStatusResponse></Body></Envelope>`,
+    );
+  }
+
   const accountNumber = xmlValue(xml, 'WaterAccountNumber');
   if (accountNumber === 'missing') {
     return sendXml(
@@ -84,33 +137,56 @@ function handleAquaCo(response, xml) {
   }
   if (xml.includes('<Payment>')) {
     const amount = xmlValue(xml, 'Amount');
+    const reference = xmlValue(xml, 'Reference');
     const billAmount = waterBills.get(accountNumber) ?? '350.00';
+    let result;
     if (toMinorUnits(amount) > toMinorUnits(billAmount)) {
-      return sendXml(
-        response,
-        '<Envelope><Body><PaymentResponse><Status>refused</Status><Message>Payment exceeds the bill amount.</Message><ErrorCode>OVERPAY</ErrorCode></PaymentResponse></Body></Envelope>',
-      );
+      result =
+        '<Envelope><Body><PaymentResponse><Status>refused</Status><Message>Payment exceeds the bill amount.</Message><ErrorCode>OVERPAY</ErrorCode></PaymentResponse></Body></Envelope>';
+    } else if (process.env.MOCK_FAIL_PAYMENTS === 'true') {
+      result =
+        '<Envelope><Body><PaymentResponse><Status>refused</Status><Message>AquaCo payment was refused.</Message><ErrorCode>DECLINED</ErrorCode></PaymentResponse></Body></Envelope>';
+    } else {
+      result = `<Envelope><Body><PaymentResponse><Status>paid</Status><Reference>AQUA-${escapeXml(reference)}</Reference></PaymentResponse></Body></Envelope>`;
     }
-    if (process.env.MOCK_FAIL_PAYMENTS === 'true') {
-      return sendXml(
-        response,
-        '<Envelope><Body><PaymentResponse><Status>refused</Status><Message>AquaCo payment was refused.</Message><ErrorCode>DECLINED</ErrorCode></PaymentResponse></Body></Envelope>',
-      );
-    }
-    return sendXml(
+    const resultStatus = xmlValue(result, 'Status');
+    return handlePaymentSubmission(
       response,
-      `<Envelope><Body><PaymentResponse><Status>paid</Status><Reference>AQUA-${escapeXml(xmlValue(xml, 'Reference'))}</Reference></PaymentResponse></Body></Envelope>`,
+      reference,
+      {
+        accountNumber,
+        amount,
+        reference,
+      },
+      {
+        statusCode: 200,
+        contentType: 'text/xml; charset=utf-8',
+        body: result,
+        paymentStatus: resultStatus,
+      },
     );
   }
-  return sendXml(
-    response,
-    '<Envelope><Body><Fault>Unknown request.</Fault></Body></Envelope>',
-    404,
-  );
+  return sendXml(response, '<Envelope><Body><Fault>Unknown request.</Fault></Body></Envelope>', 404);
 }
 
-function handleTopUpNet(response, rawBody) {
+function handleTopUpNet(request, response, rawBody) {
   const body = parseJson(rawBody);
+  if (request.url === '/v1/payment-status') {
+    const payment = paymentStore.get(body.reference);
+    return sendJson(
+      response,
+      200,
+      payment
+        ? {
+            status: getStoredPaymentStatus(payment),
+            reference: `TOPUP-${body.reference}`,
+          }
+        : { status: 'not_found' },
+    );
+  }
+  if (request.url !== '/v1/inquiries' && request.url !== '/v1/payments') {
+    return sendJson(response, 404, { message: 'Unknown TopUpNet endpoint.' });
+  }
   if (body.phone_number === 'missing') {
     return sendJson(response, 200, {
       status: 'not_found',
@@ -125,8 +201,27 @@ function handleTopUpNet(response, rawBody) {
     });
   }
   const reference = `TOPUP-${body.reference}`;
-  void sendTopUpCallback(body.callback_url, reference);
-  return sendJson(response, 202, { status: 'accepted', reference });
+  const result = {
+    status: 'accepted',
+    reference,
+  };
+  const finalStatus = process.env.TOPUPNET_FINAL_STATUS ?? 'success';
+  return handlePaymentSubmission(
+    response,
+    body.reference,
+    body,
+    {
+      statusCode: 202,
+      contentType: 'application/json',
+      body: result,
+      paymentStatus: 'accepted',
+      finalStatus,
+      finalizesAt: Date.now() + configuredNumber('TOPUPNET_CALLBACK_DELAY_MS', 1000),
+    },
+    () => {
+      void sendTopUpCallback(body.callback_url, reference);
+    },
+  );
 }
 
 async function sendTopUpCallback(callbackUrl, reference) {
@@ -153,26 +248,146 @@ async function sendTopUpCallback(callbackUrl, reference) {
   }
 }
 
+async function handlePaymentSubmission(response, reference, payload, entry, onCreated) {
+  if (typeof reference !== 'string' || reference.trim() === '') {
+    return sendJson(response, 400, {
+      message: 'Payment reference is required.',
+    });
+  }
+  const fingerprint = createHash('sha256').update(canonicalJson(payload)).digest('hex');
+  const result = await withPaymentStoreLock(async () => {
+    const existing = paymentStore.get(reference);
+    if (existing) {
+      if (existing.fingerprint !== fingerprint) {
+        return { conflict: true };
+      }
+      return { entry: existing, created: false };
+    }
+
+    const stored = { ...entry, fingerprint };
+    paymentStore.set(reference, stored);
+    try {
+      await persistPaymentStore();
+    } catch (error) {
+      paymentStore.delete(reference);
+      throw error;
+    }
+    return { entry: stored, created: true };
+  });
+
+  if (result.conflict) {
+    return sendJson(response, 409, {
+      status: 'conflict',
+      message: 'Payment reference was already used with a different payload.',
+    });
+  }
+
+  sendStoredResponse(response, result.entry);
+  if (result.created) {
+    onCreated?.();
+  }
+}
+
+function getStoredPaymentStatus(payment) {
+  if (payment.finalizesAt !== undefined && Date.now() >= payment.finalizesAt) {
+    return payment.finalStatus;
+  }
+  return payment.paymentStatus;
+}
+
+function toAquaStatus(status) {
+  if (status === 'paid' || status === 'success') {
+    return 'paid';
+  }
+  if (status === 'failed' || status === 'refused') {
+    return 'refused';
+  }
+  if (status === 'accepted' || status === 'pending') {
+    return 'accepted';
+  }
+  if (status === 'not_found') {
+    return 'not_found';
+  }
+  return 'indeterminate';
+}
+
+function sendStoredResponse(response, entry) {
+  response.writeHead(entry.statusCode, { 'content-type': entry.contentType });
+  response.end(entry.contentType.startsWith('application/json') ? JSON.stringify(entry.body) : entry.body);
+}
+
+async function loadPaymentStore() {
+  await mkdir(stateDirectory, { recursive: true });
+  let contents;
+  try {
+    contents = await readFile(paymentStorePath, 'utf8');
+  } catch (error) {
+    if (error?.code === 'ENOENT') {
+      return;
+    }
+    throw error;
+  }
+  const entries = JSON.parse(contents);
+  if (!Array.isArray(entries)) {
+    throw new Error('Mock payment store must contain an array.');
+  }
+  for (const [reference, payment] of entries) {
+    if (
+      typeof reference !== 'string' ||
+      payment === null ||
+      typeof payment !== 'object'
+    ) {
+      throw new Error('Mock payment store contains an invalid entry.');
+    }
+    paymentStore.set(reference, payment);
+  }
+}
+
+// The JSON store and this queue are single-process only; do not share a provider
+// state directory across processes or replicas.
+let storeLock = Promise.resolve();
+
+function withPaymentStoreLock(operation) {
+  const result = storeLock.then(operation, operation);
+  storeLock = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  return result;
+}
+
+async function persistPaymentStore() {
+  const temporaryPath = join(stateDirectory, `payments-${process.pid}-${randomUUID()}.tmp`);
+  await writeFile(temporaryPath, JSON.stringify([...paymentStore]), {
+    flag: 'wx',
+  });
+  await rename(temporaryPath, paymentStorePath);
+}
+
+function canonicalJson(value) {
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalJson).join(',')}]`;
+  }
+  if (typeof value === 'object' && value !== null) {
+    return `{${Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
 function verifyElectroSignature(request, rawBody) {
   const timestamp = request.headers['x-timestamp'];
   const received = request.headers['x-signature'];
   const secret = process.env.ELECTROCO_SIGNING_SECRET;
-  if (
-    typeof timestamp !== 'string' ||
-    typeof received !== 'string' ||
-    !secret
-  ) {
+  if (typeof timestamp !== 'string' || typeof received !== 'string' || !secret) {
     return false;
   }
-  const expected = createHmac('sha256', secret)
-    .update(`${timestamp}.${rawBody}`)
-    .digest('hex');
+  const expected = createHmac('sha256', secret).update(`${timestamp}.${rawBody}`).digest('hex');
   const expectedBytes = Buffer.from(expected);
   const receivedBytes = Buffer.from(received);
-  return (
-    expectedBytes.length === receivedBytes.length &&
-    timingSafeEqual(expectedBytes, receivedBytes)
-  );
+  return expectedBytes.length === receivedBytes.length && timingSafeEqual(expectedBytes, receivedBytes);
 }
 
 async function readBody(request) {
@@ -184,9 +399,14 @@ async function readBody(request) {
 }
 
 function parseJson(value) {
-  const parsed = JSON.parse(value);
+  let parsed;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    throw new MockRequestError('Invalid JSON request body.');
+  }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    throw new Error('Request body must be an object.');
+    throw new MockRequestError('Request body must be a JSON object.');
   }
   return parsed;
 }

@@ -43,7 +43,9 @@ services:
       timeout: 5s
       retries: 5
 
+  # JSON-backed mocks use a process-local lock and must not be scaled.
   electroco:
+    container_name: paylink-electroco
     build:
       context: ./backend/mocks/billers
       dockerfile: Dockerfile
@@ -53,6 +55,9 @@ services:
       ELECTROCO_SIGNING_SECRET: ${ELECTROCO_SIGNING_SECRET:-local-electroco-secret}
       MOCK_DELAY_MS: ${ELECTROCO_MOCK_DELAY_MS:-0}
       MOCK_FAIL_PAYMENTS: ${ELECTROCO_MOCK_FAIL_PAYMENTS:-false}
+      MOCK_STATE_DIR: /data
+    volumes:
+      - electroco_payment_data:/data
     ports:
       - "4100:4100"
     healthcheck:
@@ -62,6 +67,7 @@ services:
       retries: 10
 
   aquaco:
+    container_name: paylink-aquaco
     build:
       context: ./backend/mocks/billers
       dockerfile: Dockerfile
@@ -70,6 +76,9 @@ services:
       PORT: 4200
       MOCK_DELAY_MS: ${AQUACO_MOCK_DELAY_MS:-2500}
       MOCK_FAIL_PAYMENTS: ${AQUACO_MOCK_FAIL_PAYMENTS:-false}
+      MOCK_STATE_DIR: /data
+    volumes:
+      - aquaco_payment_data:/data
     ports:
       - "4200:4200"
     healthcheck:
@@ -79,6 +88,7 @@ services:
       retries: 10
 
   topupnet:
+    container_name: paylink-topupnet
     build:
       context: ./backend/mocks/billers
       dockerfile: Dockerfile
@@ -89,6 +99,9 @@ services:
       TOPUPNET_CALLBACK_DELAY_MS: ${TOPUPNET_CALLBACK_DELAY_MS:-1000}
       TOPUPNET_DUPLICATE_CALLBACK: ${TOPUPNET_DUPLICATE_CALLBACK:-false}
       TOPUPNET_FINAL_STATUS: ${TOPUPNET_FINAL_STATUS:-success}
+      MOCK_STATE_DIR: /data
+    volumes:
+      - topupnet_payment_data:/data
     ports:
       - "4300:4300"
     healthcheck:
@@ -99,3 +112,6 @@ services:
 
 volumes:
   postgres_data:
+  electroco_payment_data:
+  aquaco_payment_data:
+  topupnet_payment_data:

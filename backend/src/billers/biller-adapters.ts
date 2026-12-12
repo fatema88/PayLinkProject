@@ -23,9 +23,22 @@ export interface BillerPaymentResult {
   reason?: string;
 }
 
+export interface BillerPaymentStatusRequest {
+  reference: string;
+}
+
+export interface BillerPaymentStatusResult {
+  status: 'Completed' | 'Failed' | 'Pending' | 'NotFound' | 'Indeterminate';
+  billerReference?: string;
+  reason?: string;
+}
+
 export interface BillerAdapterStrategy {
   inquire(request: BillerInquiryRequest): Promise<BillerInquiryResult>;
   pay(request: BillerPaymentRequest): Promise<BillerPaymentResult>;
+  getPaymentStatus(
+    request: BillerPaymentStatusRequest,
+  ): Promise<BillerPaymentStatusResult>;
 }
 
 export class BillerTimeoutError extends Error {
@@ -39,6 +52,13 @@ export class BillerUnavailableError extends Error {
   constructor(billerName: string, message: string) {
     super(`${billerName} is unavailable: ${message}`);
     this.name = 'BillerUnavailableError';
+  }
+}
+
+export class BillerConflictError extends Error {
+  constructor(billerName: string) {
+    super(`${billerName} rejected a conflicting payment reference.`);
+    this.name = 'BillerConflictError';
   }
 }
 
@@ -80,6 +100,19 @@ export class ElectroCoAdapter implements BillerAdapterStrategy {
       body,
     );
     return normalizePaymentResult(await readJson(response), 'ElectroCo');
+  }
+
+  async getPaymentStatus(
+    request: BillerPaymentStatusRequest,
+  ): Promise<BillerPaymentStatusResult> {
+    const body = JSON.stringify({ reference: requiredReference(request) });
+    const response = await signedJsonRequest(
+      'ElectroCo',
+      endpoint('ELECTROCO_BASE_URL', 'http://electroco:4100'),
+      '/v2/payment-status',
+      body,
+    );
+    return readPaymentStatusJson(response, 'ElectroCo');
   }
 }
 
@@ -143,6 +176,40 @@ export class AquaCoAdapter implements BillerAdapterStrategy {
       'AquaCo',
     );
   }
+
+  async getPaymentStatus(
+    request: BillerPaymentStatusRequest,
+  ): Promise<BillerPaymentStatusResult> {
+    const xml = soapEnvelope(
+      'PaymentStatus',
+      `<Reference>${escapeXml(requiredReference(request))}</Reference>`,
+    );
+    const response = await postXml(
+      'AquaCo',
+      endpoint('AQUACO_BASE_URL', 'http://aquaco:4200'),
+      xml,
+    );
+    const responseText = await response.text();
+    let parsed: unknown;
+    try {
+      parsed = this.parser.parse(responseText);
+    } catch (error) {
+      if (error instanceof Error) {
+        return indeterminatePaymentStatus(
+          'AquaCo returned a malformed payment status response.',
+        );
+      }
+      throw error;
+    }
+    return normalizePaymentStatus(
+      {
+        status: findXmlValue(parsed, 'Status'),
+        reference: findXmlValue(parsed, 'Reference'),
+        message: findXmlValue(parsed, 'Message'),
+      },
+      'AquaCo',
+    );
+  }
 }
 
 export class TopUpNetAdapter implements BillerAdapterStrategy {
@@ -189,6 +256,18 @@ export class TopUpNetAdapter implements BillerAdapterStrategy {
       };
     }
     return normalizePaymentResult(result, 'TopUpNet');
+  }
+
+  async getPaymentStatus(
+    request: BillerPaymentStatusRequest,
+  ): Promise<BillerPaymentStatusResult> {
+    const response = await postJson(
+      'TopUpNet',
+      endpoint('TOPUPNET_BASE_URL', 'http://topupnet:4300'),
+      '/v1/payment-status',
+      { reference: requiredReference(request) },
+    );
+    return readPaymentStatusJson(response, 'TopUpNet');
   }
 }
 
@@ -252,11 +331,17 @@ async function request(
       ...init,
       signal: AbortSignal.timeout(timeoutMs()),
     });
+    if (response.status === 409) {
+      throw new BillerConflictError(billerName);
+    }
     if (!response.ok) {
       throw new BillerUnavailableError(billerName, `HTTP ${response.status}.`);
     }
     return response;
   } catch (error) {
+    if (error instanceof BillerConflictError) {
+      throw error;
+    }
     if (error instanceof BillerUnavailableError) {
       throw error;
     }
@@ -304,6 +389,64 @@ function normalizePaymentResult(
   throw new BillerUnavailableError(billerName, 'Unexpected payment response.');
 }
 
+function normalizePaymentStatus(
+  result: Record<string, unknown>,
+  billerName: string,
+): BillerPaymentStatusResult {
+  const status = result['status'];
+  const billerReference = optionalString(result['reference']);
+  const reason = optionalString(result['message']);
+  if (status === 'paid' || status === 'success') {
+    return { status: 'Completed', billerReference, reason };
+  }
+  if (status === 'failed' || status === 'refused') {
+    return { status: 'Failed', billerReference, reason };
+  }
+  if (status === 'accepted' || status === 'pending') {
+    return { status: 'Pending', billerReference, reason };
+  }
+  if (status === 'not_found') {
+    return { status: 'NotFound', reason };
+  }
+  if (status === 'indeterminate' || status === 'unknown') {
+    return { status: 'Indeterminate', billerReference, reason };
+  }
+  return {
+    status: 'Indeterminate',
+    reason: reason ?? `${billerName} returned an unrecognized payment status.`,
+  };
+}
+
+async function readPaymentStatusJson(
+  response: Response,
+  billerName: string,
+): Promise<BillerPaymentStatusResult> {
+  const text = await response.text();
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      return indeterminatePaymentStatus(
+        `${billerName} returned malformed payment status JSON.`,
+      );
+    }
+    throw error;
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return indeterminatePaymentStatus(
+      `${billerName} returned an invalid payment status response.`,
+    );
+  }
+  return normalizePaymentStatus(value as Record<string, unknown>, billerName);
+}
+
+function indeterminatePaymentStatus(
+  reason: string,
+): BillerPaymentStatusResult {
+  return { status: 'Indeterminate', reason };
+}
+
 function soapEnvelope(operation: string, payload: string): string {
   return `<Envelope><Body><${operation}>${payload}</${operation}></Body></Envelope>`;
 }
@@ -333,6 +476,18 @@ function requiredField(
     throw new Error(`${fieldName} is required.`);
   }
   return value.trim();
+}
+
+function requiredReference(
+  request: BillerPaymentStatusRequest,
+): string {
+  if (
+    typeof request.reference !== 'string' ||
+    request.reference.trim() === ''
+  ) {
+    throw new Error('reference is required.');
+  }
+  return request.reference.trim();
 }
 
 function egpToPiasters(amount: string): number {
