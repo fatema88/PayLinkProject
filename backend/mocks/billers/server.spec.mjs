@@ -12,6 +12,7 @@ import { test } from 'node:test';
 
 const serverFile = fileURLToPath(new URL('./server.mjs', import.meta.url));
 const signingSecret = 'mock-test-electroco-secret';
+const topUpNetCallbackSecret = 'mock-test-topupnet-callback-secret-32-bytes';
 
 const providers = [
   {
@@ -89,6 +90,7 @@ for (const provider of providers) {
       if (provider.name === 'TopUpNet') {
         await delay(40);
         assert.equal(runtime.callbackCount(), 1);
+        assertSignedTopUpNetCallbacks(runtime);
       }
       const knownStatus = await queryStatus(runtime, provider, reference);
       assert.equal(knownStatus.status, 200);
@@ -172,11 +174,20 @@ test('mock request JSON errors return safe HTTP 400 responses', async () => {
 async function startMock(name, options = {}) {
   const stateDirectory = await mkdtemp(join(tmpdir(), 'paylink-mock-'));
   const port = await getFreePort();
+  const callbackRequests = [];
   const callbackReceiver = createServer((request, response) => {
-    request.resume();
-    response.writeHead(204);
-    response.end();
-    callbackReceiver.callbacks += 1;
+    const chunks = [];
+    request.on('data', (chunk) => chunks.push(chunk));
+    request.on('end', () => {
+      callbackRequests.push({
+        body: Buffer.concat(chunks),
+        timestamp: request.headers['x-timestamp'],
+        signature: request.headers['x-signature'],
+      });
+      callbackReceiver.callbacks += 1;
+      response.writeHead(204);
+      response.end();
+    });
   });
   callbackReceiver.callbacks = 0;
   callbackReceiver.listen(0, '127.0.0.1');
@@ -195,6 +206,7 @@ async function startMock(name, options = {}) {
         MOCK_STATE_DIR: stateDirectory,
         MOCK_FAIL_PAYMENTS: 'false',
         ELECTROCO_SIGNING_SECRET: signingSecret,
+        TOPUPNET_CALLBACK_SECRET: topUpNetCallbackSecret,
         TOPUPNET_CALLBACK_DELAY_MS: '10',
         TOPUPNET_FINAL_STATUS: 'success',
         TOPUPNET_DUPLICATE_CALLBACK: String(options.duplicateCallbacks ?? false),
@@ -225,6 +237,7 @@ async function startMock(name, options = {}) {
     baseUrl: `http://127.0.0.1:${port}`,
     callbackUrl: `http://127.0.0.1:${callbackPort}/callback`,
     callbackCount: () => callbackReceiver.callbacks,
+    callbackRequests,
     stateDirectory,
     restart: async () => {
       await stop();
@@ -273,6 +286,24 @@ async function sendProviderRequest(runtime, provider, path, body) {
   });
 }
 
+function assertSignedTopUpNetCallbacks(runtime) {
+  for (const callback of runtime.callbackRequests) {
+    assert.equal(typeof callback.timestamp, 'string');
+    assert.equal(typeof callback.signature, 'string');
+    const expected = createHmac('sha256', topUpNetCallbackSecret)
+      .update(`${callback.timestamp}.`)
+      .update(callback.body)
+      .digest('hex');
+    assert.equal(callback.signature, expected);
+    const payload = JSON.parse(callback.body.toString('utf8'));
+    assert.deepEqual(Object.keys(payload).sort(), [
+      'eventId',
+      'reference',
+      'status',
+    ]);
+  }
+}
+
 async function parseResponse(response) {
   const value = await response.text();
   return value.startsWith('<') ? value : JSON.parse(value);
@@ -316,6 +347,7 @@ async function waitForHealth(port, hasExited, getStderr) {
 async function waitForCallbackCount(runtime, expected) {
   for (let attempt = 0; attempt < 100; attempt += 1) {
     if (runtime.callbackCount() >= expected) {
+      assertSignedTopUpNetCallbacks(runtime);
       return;
     }
     await delay(10);

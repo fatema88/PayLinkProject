@@ -8,6 +8,8 @@ describe('PrismaService', () => {
   const originalJwtSecret = process.env['JWT_SECRET'];
   const originalBillInquiryFingerprintSecret =
     process.env['BILL_INQUIRY_FINGERPRINT_SECRET'];
+  const originalCallbackSecret = process.env['TOPUPNET_CALLBACK_SECRET'];
+  const originalDispatchKey = process.env['PAYMENT_DISPATCH_ENCRYPTION_KEY'];
 
   beforeEach(async () => {
     process.env['DATABASE_URL'] =
@@ -15,6 +17,9 @@ describe('PrismaService', () => {
     process.env['JWT_SECRET'] = 'test-jwt-secret-with-at-least-32-bytes';
     process.env['BILL_INQUIRY_FINGERPRINT_SECRET'] =
       'test-bill-inquiry-fingerprint-secret';
+    process.env['TOPUPNET_CALLBACK_SECRET'] =
+      'test-topupnet-callback-secret-with-at-least-32-bytes';
+    process.env['PAYMENT_DISPATCH_ENCRYPTION_KEY'] = '2'.repeat(64);
     const { AppModule } = await import('../app.module');
 
     module = await Test.createTestingModule({
@@ -39,6 +44,16 @@ describe('PrismaService', () => {
     } else {
       process.env['BILL_INQUIRY_FINGERPRINT_SECRET'] =
         originalBillInquiryFingerprintSecret;
+    }
+    if (originalCallbackSecret === undefined) {
+      delete process.env['TOPUPNET_CALLBACK_SECRET'];
+    } else {
+      process.env['TOPUPNET_CALLBACK_SECRET'] = originalCallbackSecret;
+    }
+    if (originalDispatchKey === undefined) {
+      delete process.env['PAYMENT_DISPATCH_ENCRYPTION_KEY'];
+    } else {
+      process.env['PAYMENT_DISPATCH_ENCRYPTION_KEY'] = originalDispatchKey;
     }
   });
 

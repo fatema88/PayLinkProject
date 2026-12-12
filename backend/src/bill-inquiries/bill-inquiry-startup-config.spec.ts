@@ -5,6 +5,8 @@ jest.unstable_mockModule('dotenv/config', () => ({}));
 const originalJwtSecret = process.env['JWT_SECRET'];
 const originalFingerprintSecret =
   process.env['BILL_INQUIRY_FINGERPRINT_SECRET'];
+const originalCallbackSecret = process.env['TOPUPNET_CALLBACK_SECRET'];
+const originalDispatchKey = process.env['PAYMENT_DISPATCH_ENCRYPTION_KEY'];
 
 describe('AppModule fingerprint secret configuration', () => {
   afterEach(() => {
@@ -12,6 +14,11 @@ describe('AppModule fingerprint secret configuration', () => {
     restoreEnvironmentVariable(
       'BILL_INQUIRY_FINGERPRINT_SECRET',
       originalFingerprintSecret,
+    );
+    restoreEnvironmentVariable('TOPUPNET_CALLBACK_SECRET', originalCallbackSecret);
+    restoreEnvironmentVariable(
+      'PAYMENT_DISPATCH_ENCRYPTION_KEY',
+      originalDispatchKey,
     );
   });
 
@@ -37,10 +44,37 @@ describe('AppModule fingerprint secret configuration', () => {
     process.env['JWT_SECRET'] = 'valid-test-jwt-secret-with-32-bytes';
     process.env['BILL_INQUIRY_FINGERPRINT_SECRET'] =
       'valid-test-bill-inquiry-secret-with-32-bytes';
+    process.env['TOPUPNET_CALLBACK_SECRET'] =
+      'valid-test-topupnet-callback-secret-with-32-bytes';
+    process.env['PAYMENT_DISPATCH_ENCRYPTION_KEY'] = '1'.repeat(64);
 
     const appModule = await importAppModule();
 
     expect(appModule.AppModule).toBeDefined();
+  });
+
+  it('fails app configuration when the TopUpNet callback secret is missing', async () => {
+    process.env['JWT_SECRET'] = 'valid-test-jwt-secret-with-32-bytes';
+    process.env['BILL_INQUIRY_FINGERPRINT_SECRET'] =
+      'valid-test-bill-inquiry-secret-with-32-bytes';
+    process.env['PAYMENT_DISPATCH_ENCRYPTION_KEY'] = '1'.repeat(64);
+    delete process.env['TOPUPNET_CALLBACK_SECRET'];
+
+    await expect(importAppModule()).rejects.toThrow(
+      'TOPUPNET_CALLBACK_SECRET must be configured with at least 32 bytes.',
+    );
+  });
+
+  it('fails app configuration when the TopUpNet callback secret is too short', async () => {
+    process.env['JWT_SECRET'] = 'valid-test-jwt-secret-with-32-bytes';
+    process.env['BILL_INQUIRY_FINGERPRINT_SECRET'] =
+      'valid-test-bill-inquiry-secret-with-32-bytes';
+    process.env['PAYMENT_DISPATCH_ENCRYPTION_KEY'] = '1'.repeat(64);
+    process.env['TOPUPNET_CALLBACK_SECRET'] = 'short';
+
+    await expect(importAppModule()).rejects.toThrow(
+      'TOPUPNET_CALLBACK_SECRET must be configured with at least 32 bytes.',
+    );
   });
 });
 

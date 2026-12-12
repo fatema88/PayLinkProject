@@ -1,10 +1,32 @@
 import { BadRequestException } from '@nestjs/common';
 import {
+  parseCreateRefundRequestInput,
   parsePaymentId,
   parsePaymentPagination,
 } from './payments.dto';
 
 describe('payment request parsing', () => {
+  it('trims a valid refund reason', () => {
+    expect(
+      parseCreateRefundRequestInput({ reason: '  Duplicate charge  ' }),
+    ).toEqual({ reason: 'Duplicate charge' });
+  });
+
+  it.each([
+    undefined,
+    null,
+    {},
+    { reason: '' },
+    { reason: '   ' },
+    { reason: 42 },
+    { reason: 'valid reason', extra: true },
+    { reason: 'x'.repeat(1001) },
+  ])('rejects invalid refund request input', (input) => {
+    expect(() => parseCreateRefundRequestInput(input)).toThrow(
+      BadRequestException,
+    );
+  });
+
   it('parses positive safe payment IDs', () => {
     expect(parsePaymentId('51')).toBe(51);
   });

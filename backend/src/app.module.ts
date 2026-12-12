@@ -11,6 +11,10 @@ import { FeesModule } from './fees/fees.module';
 import { PaymentsModule } from './payments/payments.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { WalletModule } from './wallet/wallet.module';
+import {
+  validatePaymentDispatchEncryptionKey,
+  validateTopUpNetCallbackSecret,
+} from './payments/payment-security';
 
 const jwtSecret = process.env.JWT_SECRET;
 if (!jwtSecret || Buffer.byteLength(jwtSecret, 'utf8') < 32) {
@@ -19,6 +23,10 @@ if (!jwtSecret || Buffer.byteLength(jwtSecret, 'utf8') < 32) {
 validateBillInquiryFingerprintSecret(
   process.env['BILL_INQUIRY_FINGERPRINT_SECRET'],
 );
+validatePaymentDispatchEncryptionKey(
+  process.env['PAYMENT_DISPATCH_ENCRYPTION_KEY'],
+);
+validateTopUpNetCallbackSecret(process.env['TOPUPNET_CALLBACK_SECRET']);
 
 @Module({
   imports: [
