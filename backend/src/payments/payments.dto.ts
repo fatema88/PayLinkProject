@@ -1,0 +1,127 @@
+import { BadRequestException } from '@nestjs/common';
+
+export interface CreatePaymentInput {
+  billInquiryId: number;
+  idempotencyKey: string;
+  fields: Record<string, string>;
+}
+
+export interface PaymentPaginationInput {
+  page: number;
+  limit: number;
+}
+
+export function parseCreatePaymentInput(input: unknown): CreatePaymentInput {
+  const body = asRecord(input, 'Request body');
+  if (
+    Object.keys(body).some(
+      (key) =>
+        key !== 'billInquiryId' && key !== 'idempotencyKey' && key !== 'fields',
+    )
+  ) {
+    throw new BadRequestException(
+      'Only billInquiryId, idempotencyKey, and fields are allowed.',
+    );
+  }
+
+  const billInquiryId = body['billInquiryId'];
+  if (
+    typeof billInquiryId !== 'number' ||
+    !Number.isSafeInteger(billInquiryId) ||
+    billInquiryId <= 0
+  ) {
+    throw new BadRequestException(
+      'billInquiryId must be a positive safe integer.',
+    );
+  }
+
+  const idempotencyKey = body['idempotencyKey'];
+  if (
+    typeof idempotencyKey !== 'string' ||
+    idempotencyKey.trim().length === 0 ||
+    idempotencyKey.length > 128 ||
+    idempotencyKey.includes('\0')
+  ) {
+    throw new BadRequestException(
+      'idempotencyKey must be a non-empty string of at most 128 characters.',
+    );
+  }
+
+  const rawFields = asRecord(body['fields'], 'fields');
+  const entries = Object.entries(rawFields);
+  if (entries.length === 0) {
+    throw new BadRequestException('fields must be a non-empty object.');
+  }
+
+  const fields: Record<string, string> = Object.create(null) as Record<
+    string,
+    string
+  >;
+  for (const [fieldName, value] of entries) {
+    if (fieldName.length === 0 || typeof value !== 'string') {
+      throw new BadRequestException(
+        'fields must contain named fields with string values.',
+      );
+    }
+    fields[fieldName] = value;
+  }
+
+  return { billInquiryId, idempotencyKey, fields };
+}
+
+export function parsePaymentId(value: string): number {
+  if (!/^[1-9]\d*$/.test(value)) {
+    throw new BadRequestException('paymentId must be a positive safe integer.');
+  }
+
+  const paymentId = Number(value);
+  if (!Number.isSafeInteger(paymentId)) {
+    throw new BadRequestException('paymentId must be a positive safe integer.');
+  }
+
+  return paymentId;
+}
+
+export function parsePaymentPagination(
+  page?: string,
+  limit?: string,
+): PaymentPaginationInput {
+  return {
+    page: parseQueryInteger(page, 1, 'page'),
+    limit: parseQueryInteger(limit, 20, 'limit', 100),
+  };
+}
+
+function asRecord(
+  input: unknown,
+  name: string,
+): Record<string, unknown> {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+    throw new BadRequestException(`${name} must be an object.`);
+  }
+  return input as Record<string, unknown>;
+}
+
+function parseQueryInteger(
+  value: string | undefined,
+  defaultValue: number,
+  name: string,
+  maximum = Number.MAX_SAFE_INTEGER,
+): number {
+  if (value === undefined) {
+    return defaultValue;
+  }
+
+  if (!/^[1-9]\d*$/.test(value)) {
+    throw new BadRequestException(`${name} must be a positive integer.`);
+  }
+
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed > maximum) {
+    throw new BadRequestException(
+      `${name} must be a safe integer no greater than ${maximum}.`,
+    );
+  }
+
+  return parsed;
+}
