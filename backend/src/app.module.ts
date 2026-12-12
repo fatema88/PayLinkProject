@@ -8,6 +8,7 @@ import { BillersModule } from './billers/billers.module';
 import { BillInquiriesModule } from './bill-inquiries/bill-inquiries.module';
 import { validateBillInquiryFingerprintSecret } from './bill-inquiries/bill-inquiry-fingerprint';
 import { FeesModule } from './fees/fees.module';
+import { PaymentsModule } from './payments/payments.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { WalletModule } from './wallet/wallet.module';
 
@@ -35,6 +36,7 @@ validateBillInquiryFingerprintSecret(
     BillersModule,
     BillInquiriesModule,
     FeesModule,
+    PaymentsModule,
     WalletModule,
   ],
   controllers: [AppController],

@@ -95,6 +95,7 @@ model Account {
   auditRecords      AuditRecord[]
   customerInquiries  BillInquiry[]    @relation("BillInquiryCustomer")
   requestedInquiries BillInquiry[]    @relation("BillInquiryRequester")
+  paymentIdempotencies PaymentIdempotency[]
 
   @@map("account")
 }
@@ -196,6 +197,7 @@ model BillInquiry {
   customer       Account @relation("BillInquiryCustomer", fields: [customerAccountId], references: [id], onDelete: Restrict)
   requestingUser Account @relation("BillInquiryRequester", fields: [requestingAccountId], references: [id], onDelete: Restrict)
   service        Service @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  payments       Payment[]
 
   @@index([customerAccountId, expiresAt])
   @@index([requestingAccountId, expiresAt])
@@ -208,7 +210,8 @@ model Payment {
   walletId        Int                    @map("wallet_id")
   serviceId       Int                    @map("service_id")
   agentId         Int?                   @map("agent_id")
-  idempotencyKey  String                 @unique @map("idempotency_key")
+  idempotencyKey  String                 @map("idempotency_key")
+  billInquiryId   Int?                   @map("bill_inquiry_id")
   billAmount      Decimal                @map("bill_amount") @db.Decimal(12, 2)
   serviceFee      Decimal                @map("service_fee") @db.Decimal(12, 2)
   totalAmount     Decimal                @map("total_amount") @db.Decimal(12, 2)
@@ -218,14 +221,32 @@ model Payment {
   createdAt       DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
   wallet          Wallet                 @relation(fields: [walletId], references: [id])
   service         Service                @relation(fields: [serviceId], references: [id])
+  billInquiry     BillInquiry?           @relation(fields: [billInquiryId], references: [id], onDelete: Restrict)
   agent           Agent?                 @relation(fields: [agentId], references: [id])
   ledgerEntries   LedgerEntry[]
   statusHistory   PaymentStatusHistory[]
   billerCallbacks BillerCallback[]
   refundRequests  RefundRequest[]
   notifications   Notification[]
+  idempotency     PaymentIdempotency?
 
   @@map("payment")
+}
+
+model PaymentIdempotency {
+  id                 Int      @id @default(autoincrement()) @map("payment_idempotency_id")
+  customerAccountId  Int      @map("customer_account_id")
+  idempotencyKey     String   @map("idempotency_key")
+  requestFingerprint String   @map("request_fingerprint") @db.Char(64)
+  paymentId          Int      @unique @map("payment_id")
+  expiresAt          DateTime @map("expires_at") @db.Timestamptz(6)
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  customer           Account  @relation(fields: [customerAccountId], references: [id], onDelete: Restrict)
+  payment            Payment  @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+
+  @@unique([customerAccountId, idempotencyKey])
+  @@index([expiresAt])
+  @@map("payment_idempotency")
 }
 
 model PaymentStatusHistory {

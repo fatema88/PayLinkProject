@@ -1,10 +1,17 @@
-import { ForbiddenException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
 import { jest } from '@jest/globals';
 import { Test, TestingModule } from '@nestjs/testing';
+import { Prisma } from '../../generated/prisma/client';
 import {
   AccountStatus,
   AccountType,
   PaymentMethod,
+  PaymentStatus,
   VerificationLevel,
 } from '../../generated/prisma/enums';
 import { PrismaService } from '../prisma/prisma.service';
@@ -25,6 +32,21 @@ type TransactionOperation = (
 type TransactionMock = jest.Mock<
   (operation: TransactionOperation) => Promise<unknown>
 >;
+
+interface FundsLedgerEntry {
+  walletId: number;
+  paymentId: number | null;
+  entryType: string;
+  balanceType: string;
+  amount: Prisma.Decimal;
+}
+
+interface FundsTransaction {
+  tx: Prisma.TransactionClient;
+  entries: FundsLedgerEntry[];
+  paymentFindUnique: AsyncMock;
+  queryRaw: AsyncMock;
+}
 
 describe('WalletService', () => {
   let service: WalletService;
@@ -244,4 +266,525 @@ describe('WalletService', () => {
     expect(prisma.account.findUnique).not.toHaveBeenCalled();
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
+
+  it('holds available funds using signed Decimal ledger entries and row locks', async () => {
+    const funds = createFundsTransaction();
+
+    await service.holdFunds(
+      funds.tx,
+      51,
+      9,
+      new Prisma.Decimal('25.00'),
+    );
+
+    expect(paymentEntries(funds.entries)).toEqual([
+      {
+        walletId: 9,
+        paymentId: 51,
+        entryType: 'PaymentFundsHold',
+        balanceType: 'Available',
+        amount: new Prisma.Decimal('-25.00'),
+      },
+      {
+        walletId: 9,
+        paymentId: 51,
+        entryType: 'PaymentFundsHold',
+        balanceType: 'Held',
+        amount: new Prisma.Decimal('25.00'),
+      },
+    ]);
+    expect(funds.queryRaw).toHaveBeenCalledTimes(2);
+    const lockQueries = funds.queryRaw.mock.calls.map((call) =>
+      String(call[0]),
+    );
+    expect(lockQueries[0]).toContain('FROM "payment"');
+    expect(lockQueries[0]).toContain('WHERE "payment_id"');
+    expect(lockQueries[1]).toContain('FROM "wallet"');
+    expect(lockQueries[1]).toContain('WHERE "wallet_id"');
+    expect(lockQueries.every((query) => query.includes('FOR UPDATE'))).toBe(
+      true,
+    );
+  });
+
+  it('rejects a hold when available funds are insufficient', async () => {
+    const funds = createFundsTransaction({ available: '24.99' });
+
+    await expect(
+      service.holdFunds(funds.tx, 51, 9, new Prisma.Decimal('25.00')),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(paymentEntries(funds.entries)).toHaveLength(0);
+  });
+
+  it('does not duplicate ledger entries for a repeated identical hold', async () => {
+    const funds = createFundsTransaction();
+
+    await service.holdFunds(funds.tx, 51, 9, new Prisma.Decimal('25.00'));
+    await service.holdFunds(funds.tx, 51, 9, new Prisma.Decimal('25.00'));
+
+    expect(paymentEntries(funds.entries)).toHaveLength(2);
+  });
+
+  it('rejects a partial existing hold instead of creating the missing leg', async () => {
+    const funds = createFundsTransaction();
+    funds.entries.push({
+      walletId: 9,
+      paymentId: 51,
+      entryType: 'PaymentFundsHold',
+      balanceType: 'Available',
+      amount: new Prisma.Decimal('-25.00'),
+    });
+
+    await expect(
+      service.holdFunds(funds.tx, 51, 9, new Prisma.Decimal('25.00')),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(paymentEntries(funds.entries)).toHaveLength(1);
+  });
+
+  it('rejects duplicated entries in an existing hold', async () => {
+    const funds = createFundsTransaction();
+    funds.entries.push(
+      {
+        walletId: 9,
+        paymentId: 51,
+        entryType: 'PaymentFundsHold',
+        balanceType: 'Available',
+        amount: new Prisma.Decimal('-25.00'),
+      },
+      {
+        walletId: 9,
+        paymentId: 51,
+        entryType: 'PaymentFundsHold',
+        balanceType: 'Available',
+        amount: new Prisma.Decimal('-25.00'),
+      },
+      {
+        walletId: 9,
+        paymentId: 51,
+        entryType: 'PaymentFundsHold',
+        balanceType: 'Held',
+        amount: new Prisma.Decimal('25.00'),
+      },
+    );
+
+    await expect(
+      service.holdFunds(funds.tx, 51, 9, new Prisma.Decimal('25.00')),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(paymentEntries(funds.entries)).toHaveLength(3);
+  });
+
+  it('rejects mismatched amount or wallet in existing hold entries', async () => {
+    const wrongAmount = createFundsTransaction();
+    wrongAmount.entries.push(
+      {
+        walletId: 9,
+        paymentId: 51,
+        entryType: 'PaymentFundsHold',
+        balanceType: 'Available',
+        amount: new Prisma.Decimal('-24.99'),
+      },
+      {
+        walletId: 9,
+        paymentId: 51,
+        entryType: 'PaymentFundsHold',
+        balanceType: 'Held',
+        amount: new Prisma.Decimal('25.00'),
+      },
+    );
+    const wrongWallet = createFundsTransaction();
+    wrongWallet.entries.push(
+      {
+        walletId: 10,
+        paymentId: 51,
+        entryType: 'PaymentFundsHold',
+        balanceType: 'Available',
+        amount: new Prisma.Decimal('-25.00'),
+      },
+      {
+        walletId: 9,
+        paymentId: 51,
+        entryType: 'PaymentFundsHold',
+        balanceType: 'Held',
+        amount: new Prisma.Decimal('25.00'),
+      },
+    );
+
+    await expect(
+      service.holdFunds(wrongAmount.tx, 51, 9, new Prisma.Decimal('25.00')),
+    ).rejects.toBeInstanceOf(ConflictException);
+    await expect(
+      service.holdFunds(wrongWallet.tx, 51, 9, new Prisma.Decimal('25.00')),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(paymentEntries(wrongAmount.entries)).toHaveLength(2);
+    expect(paymentEntries(wrongWallet.entries)).toHaveLength(2);
+  });
+
+  it('rejects an unknown payment-funds ledger marker', async () => {
+    const funds = createFundsTransaction();
+    funds.entries.push({
+      walletId: 9,
+      paymentId: 51,
+      entryType: 'PaymentFundsUnexpected',
+      balanceType: 'Held',
+      amount: new Prisma.Decimal('25.00'),
+    });
+
+    await expect(
+      service.holdFunds(funds.tx, 51, 9, new Prisma.Decimal('25.00')),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(paymentEntries(funds.entries)).toHaveLength(1);
+  });
+
+  it('captures held funds once for a completed payment', async () => {
+    const funds = createFundsTransaction();
+    const amount = new Prisma.Decimal('25.00');
+    await service.holdFunds(funds.tx, 51, 9, amount);
+    funds.paymentFindUnique.mockResolvedValue(
+      paymentRecord({ status: PaymentStatus.Completed }),
+    );
+
+    await service.captureHeldFunds(funds.tx, 51, 9, amount);
+    await service.captureHeldFunds(funds.tx, 51, 9, amount);
+
+    expect(paymentEntries(funds.entries)).toHaveLength(3);
+    expect(paymentEntries(funds.entries)[2]).toMatchObject({
+      entryType: 'PaymentFundsCapture',
+      balanceType: 'Held',
+      amount: new Prisma.Decimal('-25.00'),
+    });
+  });
+
+  it('rejects malformed existing capture entries', async () => {
+    const funds = createFundsTransaction();
+    const amount = new Prisma.Decimal('25.00');
+    await service.holdFunds(funds.tx, 51, 9, amount);
+    funds.paymentFindUnique.mockResolvedValue(
+      paymentRecord({ status: PaymentStatus.Completed }),
+    );
+    funds.entries.push({
+      walletId: 9,
+      paymentId: 51,
+      entryType: 'PaymentFundsCapture',
+      balanceType: 'Held',
+      amount: new Prisma.Decimal('-24.99'),
+    });
+
+    await expect(
+      service.captureHeldFunds(funds.tx, 51, 9, amount),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(paymentEntries(funds.entries)).toHaveLength(3);
+  });
+
+  it('rejects duplicate existing capture entries', async () => {
+    const funds = createFundsTransaction();
+    const amount = new Prisma.Decimal('25.00');
+    await service.holdFunds(funds.tx, 51, 9, amount);
+    funds.paymentFindUnique.mockResolvedValue(
+      paymentRecord({ status: PaymentStatus.Completed }),
+    );
+    funds.entries.push(
+      {
+        walletId: 9,
+        paymentId: 51,
+        entryType: 'PaymentFundsCapture',
+        balanceType: 'Held',
+        amount: new Prisma.Decimal('-25.00'),
+      },
+      {
+        walletId: 9,
+        paymentId: 51,
+        entryType: 'PaymentFundsCapture',
+        balanceType: 'Held',
+        amount: new Prisma.Decimal('-25.00'),
+      },
+    );
+
+    await expect(
+      service.captureHeldFunds(funds.tx, 51, 9, amount),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(paymentEntries(funds.entries)).toHaveLength(4);
+  });
+
+  it('releases held funds once after a confirmed failure', async () => {
+    const funds = createFundsTransaction();
+    const amount = new Prisma.Decimal('25.00');
+    await service.holdFunds(funds.tx, 51, 9, amount);
+    funds.paymentFindUnique.mockResolvedValue(
+      paymentRecord({ status: PaymentStatus.Failed }),
+    );
+
+    await service.releaseHeldFunds(funds.tx, 51, 9, amount);
+    await service.releaseHeldFunds(funds.tx, 51, 9, amount);
+
+    expect(paymentEntries(funds.entries)).toHaveLength(4);
+    expect(paymentEntries(funds.entries).slice(2)).toEqual([
+      {
+        walletId: 9,
+        paymentId: 51,
+        entryType: 'PaymentFundsRelease',
+        balanceType: 'Held',
+        amount: new Prisma.Decimal('-25.00'),
+      },
+      {
+        walletId: 9,
+        paymentId: 51,
+        entryType: 'PaymentFundsRelease',
+        balanceType: 'Available',
+        amount: new Prisma.Decimal('25.00'),
+      },
+    ]);
+  });
+
+  it('rejects a partial existing release instead of creating the missing leg', async () => {
+    const funds = createFundsTransaction();
+    const amount = new Prisma.Decimal('25.00');
+    await service.holdFunds(funds.tx, 51, 9, amount);
+    funds.paymentFindUnique.mockResolvedValue(
+      paymentRecord({ status: PaymentStatus.Failed }),
+    );
+    funds.entries.push({
+      walletId: 9,
+      paymentId: 51,
+      entryType: 'PaymentFundsRelease',
+      balanceType: 'Held',
+      amount: new Prisma.Decimal('-25.00'),
+    });
+
+    await expect(
+      service.releaseHeldFunds(funds.tx, 51, 9, amount),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(paymentEntries(funds.entries)).toHaveLength(3);
+  });
+
+  it('rejects duplicate existing release entries', async () => {
+    const funds = createFundsTransaction();
+    const amount = new Prisma.Decimal('25.00');
+    await service.holdFunds(funds.tx, 51, 9, amount);
+    funds.paymentFindUnique.mockResolvedValue(
+      paymentRecord({ status: PaymentStatus.Failed }),
+    );
+    funds.entries.push(
+      {
+        walletId: 9,
+        paymentId: 51,
+        entryType: 'PaymentFundsRelease',
+        balanceType: 'Held',
+        amount: new Prisma.Decimal('-25.00'),
+      },
+      {
+        walletId: 9,
+        paymentId: 51,
+        entryType: 'PaymentFundsRelease',
+        balanceType: 'Available',
+        amount: new Prisma.Decimal('25.00'),
+      },
+      {
+        walletId: 9,
+        paymentId: 51,
+        entryType: 'PaymentFundsRelease',
+        balanceType: 'Available',
+        amount: new Prisma.Decimal('25.00'),
+      },
+    );
+
+    await expect(
+      service.releaseHeldFunds(funds.tx, 51, 9, amount),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(paymentEntries(funds.entries)).toHaveLength(5);
+  });
+
+  it('rejects capture after release', async () => {
+    const funds = createFundsTransaction();
+    const amount = new Prisma.Decimal('25.00');
+    await service.holdFunds(funds.tx, 51, 9, amount);
+    funds.paymentFindUnique.mockResolvedValue(
+      paymentRecord({ status: PaymentStatus.Failed }),
+    );
+    await service.releaseHeldFunds(funds.tx, 51, 9, amount);
+    funds.paymentFindUnique.mockResolvedValue(
+      paymentRecord({ status: PaymentStatus.Completed }),
+    );
+
+    await expect(
+      service.captureHeldFunds(funds.tx, 51, 9, amount),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(paymentEntries(funds.entries)).toHaveLength(4);
+  });
+
+  it('rejects release after capture', async () => {
+    const funds = createFundsTransaction();
+    const amount = new Prisma.Decimal('25.00');
+    await service.holdFunds(funds.tx, 51, 9, amount);
+    funds.paymentFindUnique.mockResolvedValue(
+      paymentRecord({ status: PaymentStatus.Completed }),
+    );
+    await service.captureHeldFunds(funds.tx, 51, 9, amount);
+    funds.paymentFindUnique.mockResolvedValue(
+      paymentRecord({ status: PaymentStatus.Failed }),
+    );
+
+    await expect(
+      service.releaseHeldFunds(funds.tx, 51, 9, amount),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(paymentEntries(funds.entries)).toHaveLength(3);
+  });
+
+  it('rejects conflicting capture and release ledger operations', async () => {
+    const funds = createFundsTransaction();
+    const amount = new Prisma.Decimal('25.00');
+    await service.holdFunds(funds.tx, 51, 9, amount);
+    funds.paymentFindUnique.mockResolvedValue(
+      paymentRecord({ status: PaymentStatus.Completed }),
+    );
+    await service.captureHeldFunds(funds.tx, 51, 9, amount);
+    funds.paymentFindUnique.mockResolvedValue(
+      paymentRecord({ status: PaymentStatus.Failed }),
+    );
+    funds.entries.push(
+      {
+        walletId: 9,
+        paymentId: 51,
+        entryType: 'PaymentFundsRelease',
+        balanceType: 'Held',
+        amount: new Prisma.Decimal('-25.00'),
+      },
+      {
+        walletId: 9,
+        paymentId: 51,
+        entryType: 'PaymentFundsRelease',
+        balanceType: 'Available',
+        amount: new Prisma.Decimal('25.00'),
+      },
+    );
+
+    await expect(
+      service.releaseHeldFunds(funds.tx, 51, 9, amount),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(paymentEntries(funds.entries)).toHaveLength(5);
+  });
+
+  it('rejects capture or release without an existing hold', async () => {
+    const captureFunds = createFundsTransaction({
+      status: PaymentStatus.Completed,
+    });
+    const releaseFunds = createFundsTransaction({
+      status: PaymentStatus.Failed,
+    });
+    const amount = new Prisma.Decimal('25.00');
+
+    await expect(
+      service.captureHeldFunds(captureFunds.tx, 51, 9, amount),
+    ).rejects.toBeInstanceOf(ConflictException);
+    await expect(
+      service.releaseHeldFunds(releaseFunds.tx, 51, 9, amount),
+    ).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('keeps funds held when the payment outcome is unknown', async () => {
+    const funds = createFundsTransaction();
+    const amount = new Prisma.Decimal('25.00');
+    await service.holdFunds(funds.tx, 51, 9, amount);
+    funds.paymentFindUnique.mockResolvedValue(
+      paymentRecord({ status: PaymentStatus.Unknown }),
+    );
+
+    await expect(
+      service.releaseHeldFunds(funds.tx, 51, 9, amount),
+    ).rejects.toBeInstanceOf(ConflictException);
+    await expect(
+      service.captureHeldFunds(funds.tx, 51, 9, amount),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(paymentEntries(funds.entries)).toHaveLength(2);
+  });
+
+  it('rejects mismatched wallet and amount', async () => {
+    const funds = createFundsTransaction();
+
+    await expect(
+      service.holdFunds(funds.tx, 51, 10, new Prisma.Decimal('25.00')),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    await expect(
+      service.holdFunds(funds.tx, 51, 9, new Prisma.Decimal('24.99')),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(paymentEntries(funds.entries)).toHaveLength(0);
+  });
 });
+
+function createFundsTransaction(options: {
+  available?: string;
+  status?: PaymentStatus;
+} = {}): FundsTransaction {
+  const paymentId = 51;
+  const walletId = 9;
+  const entries: FundsLedgerEntry[] = [
+    {
+      walletId,
+      paymentId: null,
+      entryType: 'TopUpCredit',
+      balanceType: 'Available',
+      amount: new Prisma.Decimal(options.available ?? '100.00'),
+    },
+  ];
+  const queryRaw = jest
+    .fn<(...args: unknown[]) => Promise<unknown>>()
+    .mockResolvedValue([{ payment_id: paymentId, wallet_id: walletId }]);
+  const paymentFindUnique = jest
+    .fn<(...args: unknown[]) => Promise<unknown>>()
+    .mockResolvedValue(paymentRecord({ status: options.status }));
+  const ledgerEntryFindMany = jest
+    .fn<(...args: unknown[]) => Promise<unknown>>()
+    .mockImplementation(async () => paymentEntries(entries));
+  const ledgerEntryGroupBy = jest
+    .fn<(...args: unknown[]) => Promise<unknown>>()
+    .mockImplementation(async () => {
+      const available = entries
+        .filter(
+          (entry) =>
+            entry.walletId === walletId &&
+            entry.balanceType === 'Available',
+        )
+        .reduce(
+          (balance, entry) => balance.add(entry.amount),
+          new Prisma.Decimal(0),
+        );
+      return [{ balanceType: 'Available', _sum: { amount: available } }];
+    });
+  const ledgerEntryCreate = jest
+    .fn<(...args: unknown[]) => Promise<unknown>>()
+    .mockImplementation(async (...args) => {
+      const data = (args[0] as { data: FundsLedgerEntry }).data;
+      entries.push(data);
+      return data;
+    });
+  const ledgerEntryCreateMany = jest
+    .fn<(...args: unknown[]) => Promise<unknown>>()
+    .mockImplementation(async (...args) => {
+      const data = (args[0] as { data: FundsLedgerEntry[] }).data;
+      entries.push(...data);
+      return { count: data.length };
+    });
+
+  const tx = {
+    $queryRaw: queryRaw,
+    payment: { findUnique: paymentFindUnique },
+    ledgerEntry: {
+      findMany: ledgerEntryFindMany,
+      groupBy: ledgerEntryGroupBy,
+      create: ledgerEntryCreate,
+      createMany: ledgerEntryCreateMany,
+    },
+  } as unknown as Prisma.TransactionClient;
+
+  return { tx, entries, paymentFindUnique, queryRaw };
+}
+
+function paymentRecord(options: { status?: PaymentStatus } = {}) {
+  return {
+    walletId: 9,
+    totalAmount: new Prisma.Decimal('25.00'),
+    status: options.status ?? PaymentStatus.Initiated,
+  };
+}
+
+function paymentEntries(entries: FundsLedgerEntry[]): FundsLedgerEntry[] {
+  return entries.filter((entry) => entry.paymentId === 51);
+}

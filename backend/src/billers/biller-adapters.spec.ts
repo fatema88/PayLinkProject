@@ -1,6 +1,9 @@
 import { jest } from '@jest/globals';
 import {
 	AquaCoAdapter,
+	BillerConflictError,
+	BillerTimeoutError,
+	BillerUnavailableError,
 	ElectroCoAdapter,
 	TopUpNetAdapter,
 } from './biller-adapters';
@@ -50,6 +53,43 @@ describe('Biller adapter strategies', () => {
 			amount_piasters: 35250,
 			reference: 'PAY-123',
 		});
+	});
+
+	it('distinguishes provider conflicts from provider unavailability', async () => {
+		const adapter = new ElectroCoAdapter();
+		const request = {
+			reference: 'PAY-409',
+			amount: '100.00',
+			fields: { meterNumber: 'MTR-409' },
+		};
+
+		fetchMock.mockResolvedValueOnce(
+			new Response(JSON.stringify({ status: 'conflict' }), { status: 409 }),
+		);
+		await expect(adapter.pay(request)).rejects.toBeInstanceOf(
+			BillerConflictError,
+		);
+
+		fetchMock.mockResolvedValueOnce(
+			new Response(JSON.stringify({ message: 'Unavailable.' }), {
+				status: 503,
+			}),
+		);
+		await expect(adapter.pay(request)).rejects.toBeInstanceOf(
+			BillerUnavailableError,
+		);
+
+		fetchMock.mockRejectedValueOnce(new TypeError('fetch failed'));
+		await expect(adapter.pay(request)).rejects.toBeInstanceOf(
+			BillerUnavailableError,
+		);
+
+		fetchMock.mockRejectedValueOnce(
+			new DOMException('The operation timed out.', 'TimeoutError'),
+		);
+		await expect(adapter.pay(request)).rejects.toBeInstanceOf(
+			BillerTimeoutError,
+		);
 	});
 
 	it('adapts AquaCo SOAP XML and normalizes its inquiry response', async () => {
@@ -103,6 +143,110 @@ describe('Biller adapter strategies', () => {
 			amount: '100.00',
 			reference: 'PAY-88',
 			callback_url: 'http://paylink.test/callbacks/topupnet',
+		});
+	});
+
+	it('normalizes all supported ElectroCo payment-status outcomes', async () => {
+		const adapter = new ElectroCoAdapter();
+		const outcomes = [
+			['paid', 'Completed'],
+			['failed', 'Failed'],
+			['pending', 'Pending'],
+			['not_found', 'NotFound'],
+			['mystery', 'Indeterminate'],
+		] as const;
+
+		for (const [providerStatus, expectedStatus] of outcomes) {
+			fetchMock.mockResolvedValueOnce(
+				new Response(JSON.stringify({ status: providerStatus }), {
+					status: 200,
+				}),
+			);
+			await expect(
+				adapter.getPaymentStatus({ reference: 'PAY-123' }),
+			).resolves.toMatchObject({ status: expectedStatus });
+		}
+
+		const [url, options] = fetchMock.mock.calls[0];
+		expect(url).toBe('http://electroco.test/v2/payment-status');
+		expect(options?.headers).toEqual(
+			expect.objectContaining({ 'x-signature': expect.any(String) }),
+		);
+		expect(JSON.parse(bodyText(options?.body))).toEqual({
+			reference: 'PAY-123',
+		});
+	});
+
+	it('returns Indeterminate for malformed and unrecognized status responses', async () => {
+		const electroCo = new ElectroCoAdapter();
+		fetchMock.mockResolvedValueOnce(
+			new Response('not-json', { status: 200 }),
+		);
+		await expect(
+			electroCo.getPaymentStatus({ reference: 'PAY-BAD-JSON' }),
+		).resolves.toMatchObject({ status: 'Indeterminate' });
+
+		const aquaCo = new AquaCoAdapter();
+		fetchMock.mockResolvedValueOnce(
+			new Response('<Envelope><Body></Body></Envelope>', {
+				status: 200,
+				headers: { 'content-type': 'text/xml' },
+			}),
+		);
+		await expect(
+			aquaCo.getPaymentStatus({ reference: 'PAY-MISSING-STATUS' }),
+		).resolves.toMatchObject({ status: 'Indeterminate' });
+
+		const topUpNet = new TopUpNetAdapter();
+		fetchMock.mockResolvedValueOnce(
+			new Response(JSON.stringify({ status: 'processing_unknown' }), {
+				status: 200,
+			}),
+		);
+		await expect(
+			topUpNet.getPaymentStatus({ reference: 'PAY-UNKNOWN-STATUS' }),
+		).resolves.toMatchObject({ status: 'Indeterminate' });
+	});
+
+	it('queries AquaCo payment status using its SOAP request format', async () => {
+		fetchMock.mockResolvedValue(
+			new Response(
+				'<Envelope><Body><PaymentStatusResponse><Status>not_found</Status></PaymentStatusResponse></Body></Envelope>',
+				{ status: 200, headers: { 'content-type': 'text/xml' } },
+			),
+		);
+		const adapter = new AquaCoAdapter();
+
+		await expect(
+			adapter.getPaymentStatus({ reference: 'PAY-124' }),
+		).resolves.toEqual({ status: 'NotFound' });
+
+		const [url, options] = fetchMock.mock.calls[0];
+		expect(url).toBe('http://aquaco.test/soap');
+		expect(bodyText(options?.body)).toContain(
+			'<PaymentStatus><Reference>PAY-124</Reference></PaymentStatus>',
+		);
+	});
+
+	it('queries TopUpNet payment status and maps accepted to pending', async () => {
+		fetchMock.mockResolvedValue(
+			new Response(JSON.stringify({ status: 'accepted', reference: 'T-125' }), {
+				status: 200,
+			}),
+		);
+		const adapter = new TopUpNetAdapter();
+
+		await expect(
+			adapter.getPaymentStatus({ reference: 'PAY-125' }),
+		).resolves.toEqual({
+			status: 'Pending',
+			billerReference: 'T-125',
+		});
+
+		const [url, options] = fetchMock.mock.calls[0];
+		expect(url).toBe('http://topupnet.test/v1/payment-status');
+		expect(JSON.parse(bodyText(options?.body))).toEqual({
+			reference: 'PAY-125',
 		});
 	});
 
