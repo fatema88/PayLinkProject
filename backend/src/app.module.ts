@@ -11,6 +11,7 @@ import { FeesModule } from './fees/fees.module';
 import { PaymentsModule } from './payments/payments.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { WalletModule } from './wallet/wallet.module';
+import { OperationsModule } from './operations/operations.module';
 import {
   validatePaymentDispatchEncryptionKey,
   validateTopUpNetCallbackSecret,
@@ -46,6 +47,7 @@ validateTopUpNetCallbackSecret(process.env['TOPUPNET_CALLBACK_SECRET']);
     FeesModule,
     PaymentsModule,
     WalletModule,
+    OperationsModule,
   ],
   controllers: [AppController],
   providers: [AppService],

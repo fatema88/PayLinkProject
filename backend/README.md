@@ -72,6 +72,38 @@ value or a deployment secret store, and never commit the actual secret value.
 - `GET /auth/me` returns the authenticated account. Send the token in
   `Authorization: Bearer <accessToken>`.
 
+## Admin, Support, and Reconciliation API
+
+The operations endpoints use JWT bearer authentication and enforce role
+checks (`Admin` or `Support`) in the service layer:
+
+- `PATCH /admin/customers/:customerId/verification` promotes a customer to
+  `Verified`.
+- `PATCH /support/accounts/:accountId/status` blocks or unblocks an account
+  with `{"status":"Blocked"}` or `{"status":"Active"}`.
+- `GET /support/payments?reference=...` searches payments by provider reference.
+- `GET /support/payments/:paymentId` returns payment details for support staff.
+- `POST /support/refund-requests/:requestId/approve` approves a pending refund.
+- `POST /support/refund-requests/:requestId/reject` rejects a pending refund.
+- `GET /admin/limits` lists payment limits.
+- `PATCH /admin/limits/:limitId` updates `dailyLimit`, `minPayment`,
+  `maxPayment`, or `isActive`.
+- `POST /reconciliation/settlements` accepts
+  `{"providerName":"ElectroCo","fileName":"day.csv","rows":[...]}` and creates
+  a reconciliation report.
+- `GET /reconciliation/reports` lists reconciliation reports.
+- `GET /reconciliation/reports/:reportId` reads one report and its differences.
+- `GET /admin/audit-logs?page=1&limit=20` lists paginated audit records.
+- `GET /admin/dashboard/daily-summary` returns the current UTC/local server
+  day's payment, fee, commission, and failure totals.
+
+Admin and support actions are recorded in `AuditRecord`. Payment limits are
+stored in `payment_limit` and seeded with the basic 5,000 EGP and verified
+30,000 EGP limits. Settlement reconciliation is implemented with repository
+services and controller/service separation (layered architecture), role
+guards in use cases, DTO parsing, and transactions for settlement/report/audit
+writes.
+
 ## Wallet API
 
 All wallet endpoints require the bearer token returned by `POST /auth/login`.

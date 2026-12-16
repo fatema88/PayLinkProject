@@ -37,6 +37,7 @@ describe('OperationsService', () => {
       payment: {
         findMany: jest.fn<AsyncMock>(),
         findFirst: jest.fn<AsyncMock>(),
+        findUnique: jest.fn<AsyncMock>(),
         count: jest.fn<AsyncMock>(),
         aggregate: jest.fn<AsyncMock>(),
         groupBy: jest.fn<AsyncMock>(),
@@ -73,7 +74,7 @@ describe('OperationsService', () => {
 
   it('rejects operations actors outside Admin or Support', async () => {
     const customer = { ...admin, accountType: AccountType.Customer };
-    await expect(service.verifyCustomer(admin, 10)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.verifyCustomer(customer, 10)).rejects.toBeInstanceOf(ForbiddenException);
   });
 
   it('promotes a customer to Verified and writes an audit record', async () => {
@@ -111,7 +112,11 @@ describe('OperationsService', () => {
   });
 
   it('gets a payment detail for support', async () => {
-    prisma.payment.findUnique?.mockResolvedValue({ id: 51, status: 'Completed' });
+    prisma.payment.findUnique.mockResolvedValue({ id: 51, status: 'Completed' });
+    await expect(service.getPayment(support, 51)).resolves.toEqual({
+      id: 51,
+      status: 'Completed',
+    });
   });
 
   it('approves a pending refund and audits it', async () => {
