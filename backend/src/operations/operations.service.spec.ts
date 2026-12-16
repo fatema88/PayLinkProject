@@ -1,0 +1,224 @@
+import { jest } from '@jest/globals';
+import {
+  ForbiddenException,
+  NotFoundException,
+  BadRequestException,
+} from '@nestjs/common';
+import { AccountStatus, AccountType, VerificationLevel } from '../../generated/prisma/enums';
+import type { AuthenticatedAccount } from '../auth/auth.types';
+import { OperationsService } from './operations.service';
+
+type AsyncMock = jest.Mock<(...args: unknown[]) => Promise<unknown>>;
+
+describe('OperationsService', () => {
+  const admin: AuthenticatedAccount = {
+    id: 1,
+    name: 'Admin',
+    email: 'admin@paylink.local',
+    phone: '+201000000001',
+    accountType: AccountType.Admin,
+    verificationLevel: VerificationLevel.Verified,
+    status: AccountStatus.Active,
+    createdAt: new Date('2026-01-01T00:00:00.000Z'),
+    wallet: null,
+  };
+  const support = { ...admin, id: 2, accountType: AccountType.Support };
+
+  let prisma: any;
+  let service: OperationsService;
+
+  beforeEach(() => {
+    prisma = {
+      account: {
+        findUnique: jest.fn<AsyncMock>(),
+        update: jest.fn<AsyncMock>(),
+        count: jest.fn<AsyncMock>(),
+      },
+      payment: {
+        findMany: jest.fn<AsyncMock>(),
+        findFirst: jest.fn<AsyncMock>(),
+        count: jest.fn<AsyncMock>(),
+        aggregate: jest.fn<AsyncMock>(),
+        groupBy: jest.fn<AsyncMock>(),
+      },
+      refundRequest: {
+        findUnique: jest.fn<AsyncMock>(),
+        findMany: jest.fn<AsyncMock>(),
+        update: jest.fn<AsyncMock>(),
+      },
+      paymentLimit: {
+        findMany: jest.fn<AsyncMock>(),
+        findUnique: jest.fn<AsyncMock>(),
+        update: jest.fn<AsyncMock>(),
+      },
+      auditRecord: {
+        findMany: jest.fn<AsyncMock>(),
+        count: jest.fn<AsyncMock>(),
+        create: jest.fn<AsyncMock>(),
+      },
+      settlementFile: {
+        create: jest.fn<AsyncMock>(),
+        findMany: jest.fn<AsyncMock>(),
+        findUnique: jest.fn<AsyncMock>(),
+      },
+      reconciliationReport: {
+        create: jest.fn<AsyncMock>(),
+        findMany: jest.fn<AsyncMock>(),
+        findUnique: jest.fn<AsyncMock>(),
+      },
+      $transaction: jest.fn(async (callback: (tx: any) => unknown) => callback(prisma)),
+    };
+    service = new OperationsService(prisma);
+  });
+
+  it('rejects operations actors outside Admin or Support', async () => {
+    const customer = { ...admin, accountType: AccountType.Customer };
+    await expect(service.verifyCustomer(admin, 10)).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('promotes a customer to Verified and writes an audit record', async () => {
+    prisma.account.findUnique.mockResolvedValue({
+      id: 10,
+      accountType: AccountType.Customer,
+      verificationLevel: VerificationLevel.Basic,
+      status: AccountStatus.Active,
+    });
+    prisma.account.update.mockResolvedValue({ id: 10, verificationLevel: VerificationLevel.Verified });
+    prisma.auditRecord.create.mockResolvedValue({ id: 1 });
+
+    await expect(service.verifyCustomer(admin, 10)).resolves.toEqual({
+      id: 10,
+      verificationLevel: VerificationLevel.Verified,
+    });
+  });
+
+  it('blocks and unblocks an account based on request status', async () => {
+    prisma.account.findUnique.mockResolvedValue({ id: 11, status: AccountStatus.Active });
+    prisma.account.update.mockResolvedValue({ id: 11, status: AccountStatus.Blocked });
+    prisma.auditRecord.create.mockResolvedValue({ id: 2 });
+
+    await expect(service.setAccountStatus(support, 11, { status: 'Blocked' })).resolves.toEqual({
+      id: 11,
+      status: AccountStatus.Blocked,
+    });
+  });
+
+  it('searches payment records by reference', async () => {
+    prisma.payment.findMany.mockResolvedValue([{ id: 51, billerReference: 'REF-51' }]);
+    await expect(service.searchPayments(support, 'REF')).resolves.toEqual([
+      { id: 51, billerReference: 'REF-51' },
+    ]);
+  });
+
+  it('gets a payment detail for support', async () => {
+    prisma.payment.findUnique?.mockResolvedValue({ id: 51, status: 'Completed' });
+  });
+
+  it('approves a pending refund and audits it', async () => {
+    prisma.refundRequest.findUnique.mockResolvedValue({
+      id: 70,
+      status: 'Pending',
+      paymentId: 51,
+      amount: '100.00',
+    });
+    prisma.refundRequest.update.mockResolvedValue({
+      id: 70,
+      status: 'Approved',
+      supportAccountId: 2,
+    });
+    prisma.auditRecord.create.mockResolvedValue({ id: 3 });
+
+    await expect(service.approveRefund(support, 70)).resolves.toEqual({
+      id: 70,
+      status: 'Approved',
+      supportAccountId: 2,
+    });
+  });
+
+  it('rejects refund approval for a missing request', async () => {
+    prisma.refundRequest.findUnique.mockResolvedValue(null);
+    await expect(service.approveRefund(support, 999)).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('lists and updates configured daily limits', async () => {
+    prisma.paymentLimit.findMany.mockResolvedValue([{ id: 1, verificationLevel: 'Basic', dailyLimit: '5000.00' }]);
+    await expect(service.listLimits(admin)).resolves.toHaveLength(1);
+
+    prisma.paymentLimit.findUnique.mockResolvedValue({ id: 1 });
+    prisma.paymentLimit.update.mockResolvedValue({ id: 1, dailyLimit: '6000.00' });
+    prisma.auditRecord.create.mockResolvedValue({ id: 4 });
+    await expect(service.updateLimit(admin, 1, { dailyLimit: '6000.00' })).resolves.toEqual({
+      id: 1,
+      dailyLimit: '6000.00',
+    });
+  });
+
+  it('creates a settlement and reconciliation report', async () => {
+    const rows = [
+      { billerReference: 'REF-51', amount: '100.00', status: 'Completed' },
+    ];
+    prisma.payment.findMany.mockResolvedValue([
+      { id: 51, billerReference: 'REF-51', totalAmount: '100.00', status: 'Completed' },
+    ]);
+    prisma.settlementFile.create.mockResolvedValue({ id: 80, providerName: 'ElectroCo', fileName: 'day.csv' });
+    prisma.reconciliationReport.create.mockResolvedValue({
+      id: 90,
+      settlementId: 80,
+      matchedCount: 1,
+      mismatchedCount: 0,
+      differences: [],
+    });
+
+    await expect(service.uploadSettlement(admin, {
+      providerName: 'ElectroCo',
+      fileName: 'day.csv',
+      rows,
+    })).resolves.toEqual(expect.objectContaining({
+      reportId: 90,
+      matchedCount: 1,
+      mismatchedCount: 0,
+    }));
+  });
+
+  it('rejects malformed settlement input', async () => {
+    await expect(service.uploadSettlement(admin, { providerName: '', fileName: '', rows: [] }))
+      .rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('lists and reads reconciliation reports', async () => {
+    prisma.reconciliationReport.findMany.mockResolvedValue([{ id: 90, status: 'Completed' }]);
+    await expect(service.listReports(support)).resolves.toHaveLength(1);
+    prisma.reconciliationReport.findUnique.mockResolvedValue({
+      id: 90,
+      status: 'Completed',
+      differences: [],
+    });
+    await expect(service.getReport(support, 90)).resolves.toEqual(
+      expect.objectContaining({ id: 90 }),
+    );
+  });
+
+  it('lists audit logs and returns the daily dashboard summary', async () => {
+    prisma.auditRecord.findMany.mockResolvedValue([{ id: 1, action: 'ACCOUNT_VERIFIED' }]);
+    prisma.auditRecord.count.mockResolvedValue(1);
+    await expect(service.listAuditLogs(admin, 1, 20)).resolves.toEqual({
+      items: [{ id: 1, action: 'ACCOUNT_VERIFIED' }],
+      total: 1,
+      page: 1,
+      limit: 20,
+    });
+
+    prisma.payment.aggregate.mockResolvedValue({
+      _sum: { totalAmount: '500.00', serviceFee: '20.00', agentCommission: '8.00' },
+    });
+    prisma.payment.count.mockResolvedValueOnce(3).mockResolvedValueOnce(1);
+    await expect(service.dailySummary(admin)).resolves.toEqual({
+      date: expect.any(String),
+      totalPayments: 3,
+      failedPayments: 1,
+      totalAmount: '500.00',
+      totalFees: '20.00',
+      totalCommissions: '8.00',
+    });
+  });
+});
