@@ -3,9 +3,14 @@ import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import {
   AccountStatus,
   AccountType,
+  NotificationChannel,
+  NotificationDeliveryStatus,
+  PaymentStatus,
   VerificationLevel,
 } from '../../generated/prisma/enums';
+import { Prisma } from '../../generated/prisma/client';
 import type { AuthenticatedAccount } from '../auth/auth.types';
+import type { NotificationMessage } from './notification-sender';
 import { NotificationsService } from './notifications.service';
 
 type AsyncMock = jest.Mock<(...args: unknown[]) => Promise<unknown>>;
@@ -31,6 +36,7 @@ describe('NotificationsService', () => {
       updateMany: AsyncMock;
     };
   };
+  let send: jest.Mock<(notification: NotificationMessage) => Promise<void>>;
   let service: NotificationsService;
 
   beforeEach(() => {
@@ -41,7 +47,8 @@ describe('NotificationsService', () => {
         updateMany: jest.fn<AsyncMock>(),
       },
     };
-    service = new NotificationsService(prisma as never);
+    send = jest.fn<(notification: NotificationMessage) => Promise<void>>();
+    service = new NotificationsService(prisma as never, { send });
   });
 
   it('lists only the authenticated account notifications, newest first', async () => {
@@ -77,9 +84,9 @@ describe('NotificationsService', () => {
   });
 
   it('restricts failed-notification operations to admins', async () => {
-    await expect(service.listFailedNotifications(customer)).rejects.toBeInstanceOf(
-      ForbiddenException,
-    );
+    await expect(
+      service.listFailedNotifications(customer),
+    ).rejects.toBeInstanceOf(ForbiddenException);
 
     prisma.notification.findMany.mockResolvedValue([{ id: 7 }]);
     await expect(service.listFailedNotifications(admin)).resolves.toEqual([
@@ -108,5 +115,191 @@ describe('NotificationsService', () => {
       where: { id: 7, deliveryStatus: 'Undelivered' },
       data: { deliveryStatus: 'Pending', retryCount: 0 },
     });
+  });
+
+  it('creates SMS and push messages for terminal payment outcomes', async () => {
+    const createMany = jest.fn(async () => ({ count: 2 }));
+    const transaction = { notification: { createMany } };
+
+    await service.enqueuePaymentNotifications(transaction as never, {
+      accountId: customer.id,
+      paymentId: 51,
+      status: PaymentStatus.Completed,
+      billerName: 'ElectroCo',
+      billAmount: new Prisma.Decimal('350.00'),
+      serviceFee: new Prisma.Decimal('2.50'),
+      totalAmount: new Prisma.Decimal('352.50'),
+      reference: 'REF-51',
+    });
+
+    expect(createMany).toHaveBeenCalledWith({
+      data: [
+        {
+          accountId: customer.id,
+          paymentId: 51,
+          channel: NotificationChannel.SMS,
+          message:
+            'Payment for ElectroCo completed. Bill: 350.00 EGP; fee: 2.50 EGP; total: 352.50 EGP; reference: REF-51.',
+          deliveryStatus: NotificationDeliveryStatus.Pending,
+          nextAttemptAt: expect.any(Date),
+        },
+        {
+          accountId: customer.id,
+          paymentId: 51,
+          channel: NotificationChannel.Push,
+          message:
+            'Payment for ElectroCo completed. Bill: 350.00 EGP; fee: 2.50 EGP; total: 352.50 EGP; reference: REF-51.',
+          deliveryStatus: NotificationDeliveryStatus.Pending,
+          nextAttemptAt: expect.any(Date),
+        },
+      ],
+    });
+  });
+
+  it('explains that failed payments returned the held amount', async () => {
+    const createMany = jest.fn(async () => ({ count: 2 }));
+
+    await service.enqueuePaymentNotifications(
+      { notification: { createMany } } as never,
+      {
+        accountId: customer.id,
+        paymentId: 52,
+        status: PaymentStatus.Failed,
+        billerName: 'AquaCo',
+        billAmount: new Prisma.Decimal('120.00'),
+        serviceFee: new Prisma.Decimal('3.00'),
+        totalAmount: new Prisma.Decimal('123.00'),
+        reference: 'REF-52',
+      },
+    );
+
+    expect(createMany).toHaveBeenCalledWith({
+      data: expect.arrayContaining([
+        expect.objectContaining({
+          message:
+            'Payment for AquaCo failed because the biller did not complete it. 123.00 EGP held for this payment has been returned to your wallet. Reference: REF-52.',
+        }),
+      ]),
+    });
+  });
+
+  it('does not enqueue notifications before a terminal payment outcome', async () => {
+    const createMany = jest.fn(async () => ({ count: 0 }));
+
+    await service.enqueuePaymentNotifications(
+      { notification: { createMany } } as never,
+      {
+        accountId: customer.id,
+        paymentId: 53,
+        status: PaymentStatus.SentToBiller,
+        billerName: 'ElectroCo',
+        billAmount: new Prisma.Decimal('50.00'),
+        serviceFee: new Prisma.Decimal('1.00'),
+        totalAmount: new Prisma.Decimal('51.00'),
+        reference: 'REF-53',
+      },
+    );
+
+    expect(createMany).not.toHaveBeenCalled();
+  });
+
+  it('retries failed delivery three times before marking it undelivered', async () => {
+    const notification = {
+      id: 8,
+      accountId: customer.id,
+      channel: NotificationChannel.SMS,
+      message: 'Payment failed.',
+      deliveryStatus: NotificationDeliveryStatus.Pending,
+      retryCount: 0,
+      leaseToken: null as string | null,
+      account: { phone: customer.phone },
+    };
+    prisma.notification.findMany.mockResolvedValue([{ id: notification.id }]);
+    prisma.notification.findUnique.mockImplementation(async () => notification);
+    prisma.notification.updateMany.mockImplementation(
+      async (input: unknown) => {
+        const { where, data } = input as {
+          where: { deliveryStatus: string; leaseToken?: string };
+          data: {
+            deliveryStatus: string;
+            retryCount?: number;
+            leaseToken?: string | null;
+          };
+        };
+        if (
+          notification.deliveryStatus === NotificationDeliveryStatus.Pending &&
+          data.deliveryStatus === NotificationDeliveryStatus.Processing
+        ) {
+          notification.deliveryStatus = data.deliveryStatus;
+          notification.leaseToken = data.leaseToken ?? null;
+          return { count: 1 };
+        }
+        if (
+          notification.deliveryStatus !==
+            NotificationDeliveryStatus.Processing ||
+          notification.leaseToken !== where.leaseToken
+        ) {
+          return { count: 0 };
+        }
+        notification.deliveryStatus = data.deliveryStatus;
+        notification.retryCount = data.retryCount ?? notification.retryCount;
+        notification.leaseToken = data.leaseToken ?? null;
+        return { count: 1 };
+      },
+    );
+    send.mockRejectedValue(new Error('provider unavailable'));
+
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await service.processPendingNotifications();
+    }
+
+    expect(send).toHaveBeenCalledTimes(4);
+    expect(notification.deliveryStatus).toBe(
+      NotificationDeliveryStatus.Undelivered,
+    );
+    expect(notification.retryCount).toBe(3);
+  });
+
+  it('stops retrying after the sender accepts a notification', async () => {
+    const notification = {
+      id: 9,
+      accountId: customer.id,
+      channel: NotificationChannel.Push,
+      message: 'Payment completed.',
+      deliveryStatus: NotificationDeliveryStatus.Pending,
+      retryCount: 0,
+      leaseToken: null as string | null,
+      account: { phone: customer.phone },
+    };
+    prisma.notification.findMany.mockResolvedValue([{ id: notification.id }]);
+    prisma.notification.findUnique.mockImplementation(async () => notification);
+    prisma.notification.updateMany.mockImplementation(
+      async (input: unknown) => {
+        const { where, data } = input as {
+          where: { deliveryStatus: string; leaseToken?: string };
+          data: { deliveryStatus: string; leaseToken?: string | null };
+        };
+        if (
+          notification.deliveryStatus === NotificationDeliveryStatus.Pending &&
+          data.deliveryStatus === NotificationDeliveryStatus.Processing
+        ) {
+          notification.deliveryStatus = data.deliveryStatus;
+          notification.leaseToken = data.leaseToken ?? null;
+          return { count: 1 };
+        }
+        if (notification.leaseToken !== where.leaseToken) {
+          return { count: 0 };
+        }
+        notification.deliveryStatus = data.deliveryStatus;
+        notification.leaseToken = data.leaseToken ?? null;
+        return { count: 1 };
+      },
+    );
+    send.mockResolvedValue();
+
+    await service.processPendingNotifications();
+
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(notification.deliveryStatus).toBe(NotificationDeliveryStatus.Sent);
   });
 });
