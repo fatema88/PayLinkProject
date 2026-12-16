@@ -22,3 +22,16 @@ PayLink is a backend system designed for bill payments and digital wallet manage
 - Create a feature/design branch from `main` instead of committing directly to `main`.
 - Keep design diagrams as source files (`Mermaid` / `PlantUML`) under `Docs/Design/` and log AI-assisted steps in `Docs/prompt-log.md`.
 - Open a **Pull Request** for review before merging into `main`.
+
+## System Test
+
+With the local API and mock billers running, execute the black-box system test
+from the repository root:
+
+```powershell
+npm run test:system
+```
+
+The test writes uniquely named test accounts and transaction records. Use a
+development or disposable database; see `backend/README.md` for optional
+staff credentials and target configuration.
