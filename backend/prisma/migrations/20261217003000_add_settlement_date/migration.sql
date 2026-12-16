@@ -1,0 +1,2 @@
+ALTER TABLE "settlement_file"
+ADD COLUMN "settlement_date" DATE NOT NULL DEFAULT CURRENT_TIMESTAMP;

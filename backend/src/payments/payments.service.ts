@@ -31,6 +31,8 @@ import {
   getBillInquiryFingerprintSecret,
   matchesBillInquiryFingerprint,
 } from '../bill-inquiries/bill-inquiry-fingerprint';
+import { cairoDateString, cairoDayBounds } from '../common/cairo-date';
+import { FraudChecksService } from '../fraud/fraud-checks.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { WalletService } from '../wallet/wallet.service';
@@ -54,11 +56,7 @@ const REFUND_REQUEST_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_DECIMAL_12_2 = new Prisma.Decimal('9999999999.99');
 const DISPATCH_LEASE_MS = 60_000;
 const DISPATCH_LEASE_RENEW_INTERVAL_MS = 15_000;
-const STATUS_REQUERY_DELAYS_MS = [
-  60_000,
-  5 * 60_000,
-  15 * 60_000,
-];
+const STATUS_REQUERY_DELAYS_MS = [60_000, 5 * 60_000, 15 * 60_000];
 const MAX_DISPATCH_ATTEMPTS = 3;
 const RECOVERY_SWEEP_INTERVAL_MS = 5_000;
 const RECOVERY_BATCH_SIZE = 10;
@@ -69,6 +67,7 @@ const PAYMENT_SELECT = {
   serviceFee: true,
   totalAmount: true,
   status: true,
+  rejectionReason: true,
   billerReference: true,
   createdAt: true,
 } as const;
@@ -103,7 +102,7 @@ const ALLOWED_PAYMENT_TRANSITIONS: Record<
     PaymentStatus.Failed,
   ],
   [PaymentStatus.Completed]: [],
-  [PaymentStatus.Failed]: [],
+  [PaymentStatus.Failed]: [PaymentStatus.Refunded],
   [PaymentStatus.Rejected]: [],
   [PaymentStatus.Refunded]: [],
 };
@@ -119,6 +118,18 @@ interface ClaimedPaymentDispatch {
   payment: { billAmount: Prisma.Decimal };
 }
 
+interface PaymentTransitionResult {
+  id: number;
+  serviceId: number;
+  billAmount: Prisma.Decimal;
+  serviceFee: Prisma.Decimal;
+  totalAmount: Prisma.Decimal;
+  status: PaymentStatus;
+  rejectionReason: string | null;
+  billerReference: string | null;
+  createdAt: Date;
+}
+
 class DispatchLeaseLostError extends Error {
   constructor() {
     super('Payment dispatch lease is no longer owned by this worker.');
@@ -129,6 +140,7 @@ class DispatchLeaseLostError extends Error {
 @Injectable()
 export class PaymentsService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(PaymentsService.name);
+  private readonly fraudChecks = new FraudChecksService();
   private recoveryTimer: NodeJS.Timeout | undefined;
   private recoveryRunning = false;
 
@@ -165,10 +177,7 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async createPayment(
-    actor: AuthenticatedAccount,
-    input: CreatePaymentInput,
-  ) {
+  async createPayment(actor: AuthenticatedAccount, input: CreatePaymentInput) {
     ensureCustomer(actor);
     const now = new Date();
     const prepared = await this.prisma.$transaction(async (tx) => {
@@ -260,6 +269,108 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
 
       this.adapterFactory.forBiller(inquiry.providerName);
       validateInquiryAmounts(inquiry);
+      const account = await tx.account.findUnique({
+        where: { id: actor.id },
+        select: {
+          status: true,
+          verificationLevel: true,
+          temporarilyBlockedUntil: true,
+        },
+      });
+      if (!account) {
+        throw new NotFoundException('Customer account not found.');
+      }
+      const limits = await tx.paymentLimit.findUnique({
+        where: { verificationLevel: account.verificationLevel },
+      });
+      if (!limits || !limits.isActive) {
+        throw new ServiceUnavailableException(
+          'Payment limits are not configured for this account.',
+        );
+      }
+
+      const dayBounds = cairoDayBounds(cairoDateString(now));
+      const [dailyPayments, attemptsInLastMinute, availableLedger] =
+        await Promise.all([
+          tx.payment.aggregate({
+            where: {
+              walletId: wallet.wallet_id,
+              createdAt: { gte: dayBounds.start, lt: dayBounds.end },
+              status: {
+                in: [
+                  PaymentStatus.Completed,
+                  PaymentStatus.FundsHeld,
+                  PaymentStatus.SentToBiller,
+                  PaymentStatus.Unknown,
+                ],
+              },
+            },
+            _sum: { totalAmount: true },
+          }),
+          tx.payment.count({
+            where: {
+              walletId: wallet.wallet_id,
+              createdAt: { gte: new Date(now.getTime() - 60_000) },
+            },
+          }),
+          tx.ledgerEntry.groupBy({
+            by: ['balanceType'],
+            where: {
+              walletId: wallet.wallet_id,
+              balanceType: 'Available',
+            },
+            _sum: { amount: true },
+          }),
+        ]);
+      const dailyTotal =
+        dailyPayments._sum.totalAmount ?? new Prisma.Decimal('0.00');
+      const availableBalance =
+        availableLedger[0]?._sum.amount ?? new Prisma.Decimal('0.00');
+      const fraudResult = this.fraudChecks.evaluate({
+        accountStatus: account.status,
+        temporarilyBlockedUntil: account.temporarilyBlockedUntil,
+        now,
+        billAmount: inquiry.billAmount,
+        totalAmount: inquiry.totalAmount,
+        availableBalance,
+        dailyTotal,
+        dailyLimit: limits.dailyLimit,
+        minimumPayment: limits.minPayment,
+        maximumPayment: limits.maxPayment,
+        attemptsInLastMinute,
+      });
+      if (fraudResult) {
+        if (fraudResult.blockUntil) {
+          await tx.account.update({
+            where: { id: actor.id },
+            data: { temporarilyBlockedUntil: fraudResult.blockUntil },
+          });
+          await tx.auditRecord.create({
+            data: {
+              actorAccountId: actor.id,
+              action: 'payment.velocity_blocked',
+              entityType: 'Account',
+              entityId: actor.id,
+              reason: fraudResult.reason,
+              details: {
+                attemptsInLastMinute,
+                blockedUntil: fraudResult.blockUntil.toISOString(),
+              },
+              createdAt: now,
+            },
+          });
+        }
+        return this.createRejectedAttempt(
+          tx,
+          actor.id,
+          wallet.wallet_id,
+          inquiry,
+          input.idempotencyKey,
+          fraudResult.reason,
+          now,
+        );
+      }
+
       const payment = await tx.payment.create({
         data: {
           walletId: wallet.wallet_id,
@@ -343,6 +454,66 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
       );
     }
     return serializePayment(result.payment);
+  }
+
+  private async createRejectedAttempt(
+    tx: Prisma.TransactionClient,
+    accountId: number,
+    walletId: number,
+    inquiry: {
+      id: number;
+      serviceId: number;
+      billAmount: Prisma.Decimal;
+      serviceFee: Prisma.Decimal;
+      totalAmount: Prisma.Decimal;
+      billerReference: string | null;
+      inputFingerprint: string;
+    },
+    idempotencyKey: string,
+    rejectionReason: string,
+    now: Date,
+  ) {
+    const payment = await tx.payment.create({
+      data: {
+        walletId,
+        serviceId: inquiry.serviceId,
+        idempotencyKey,
+        billInquiryId: inquiry.id,
+        billAmount: inquiry.billAmount,
+        serviceFee: inquiry.serviceFee,
+        totalAmount: inquiry.totalAmount,
+        agentCommission: new Prisma.Decimal('0.00'),
+        status: PaymentStatus.Initiated,
+        billerReference: inquiry.billerReference,
+        rejectionReason,
+      },
+    });
+    await tx.paymentStatusHistory.create({
+      data: {
+        paymentId: payment.id,
+        oldStatus: null,
+        newStatus: PaymentStatus.Initiated,
+        changedAt: now,
+      },
+    });
+    const rejected = await this.transitionPaymentInTransaction(
+      tx,
+      payment.id,
+      PaymentStatus.Rejected,
+      undefined,
+      now,
+    );
+    await tx.paymentIdempotency.create({
+      data: {
+        customerAccountId: accountId,
+        idempotencyKey,
+        requestFingerprint: inquiry.inputFingerprint,
+        paymentId: payment.id,
+        expiresAt: new Date(now.getTime() + PAYMENT_IDEMPOTENCY_WINDOW_MS),
+        createdAt: now,
+      },
+    });
+    return { payment: rejected, shouldProcess: false as const };
   }
 
   async listPayments(
@@ -601,9 +772,8 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
         return null;
       }
 
-      const mode = dispatch.state === PaymentDispatchState.Pending
-        ? 'submit'
-        : 'status';
+      const mode =
+        dispatch.state === PaymentDispatchState.Pending ? 'submit' : 'status';
       const leaseToken = randomUUID();
       const claimState =
         mode === 'submit'
@@ -937,8 +1107,7 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
           now,
         );
       } else if (
-        (result.status === 'NotFound' ||
-          result.status === 'Indeterminate') &&
+        (result.status === 'NotFound' || result.status === 'Indeterminate') &&
         (current.status === PaymentStatus.FundsHeld ||
           current.status === PaymentStatus.SentToBiller)
       ) {
@@ -990,7 +1159,8 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
         state: PaymentDispatchState.AwaitingStatus,
         statusCheckAttempts: nextChecks,
         nextAttemptDelayMs: delayMs,
-        lastError: result.status === 'Indeterminate' ? 'StatusIndeterminate' : null,
+        lastError:
+          result.status === 'Indeterminate' ? 'StatusIndeterminate' : null,
       });
       return this.getLockedPaymentForResponse(tx, claim.paymentId);
     });
@@ -1083,6 +1253,52 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
       throw new NotFoundException('Payment not found.');
     }
     return payment;
+  }
+
+  async resolveUnknownFromSettlement(
+    tx: Prisma.TransactionClient,
+    paymentId: number,
+    outcome: 'paid' | 'failed',
+    actorAccountId?: number,
+  ): Promise<PaymentStatus> {
+    const payment = await this.lockPaymentRecord(tx, paymentId);
+    if (!payment) {
+      throw new NotFoundException('Payment not found.');
+    }
+    if (payment.status !== PaymentStatus.Unknown) {
+      return payment.status;
+    }
+
+    const status =
+      outcome === 'paid' ? PaymentStatus.Completed : PaymentStatus.Failed;
+    const updated = await this.transitionPaymentInTransaction(
+      tx,
+      paymentId,
+      status,
+      payment.billerReference ?? undefined,
+      new Date(),
+      false,
+      actorAccountId,
+    );
+
+    const dispatch = await tx.paymentDispatch.findUnique({
+      where: { paymentId },
+    });
+    if (dispatch) {
+      await tx.paymentDispatch.update({
+        where: { paymentId },
+        data: {
+          state:
+            outcome === 'paid'
+              ? PaymentDispatchState.Completed
+              : PaymentDispatchState.Exhausted,
+          leaseToken: null,
+          leaseExpiresAt: null,
+          nextAttemptAt: new Date(),
+        },
+      });
+    }
+    return updated.status;
   }
 
   async processTopUpNetCallback(
@@ -1322,7 +1538,7 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
         ...PAYMENT_SELECT,
         walletId: true,
         totalAmount: true,
-        wallet: { select: { accountId: true } },
+        wallet: { select: { accountId: true, currency: true } },
         service: { select: { biller: { select: { name: true } } } },
       },
     });
@@ -1335,7 +1551,8 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
     billerReference?: string,
     now = new Date(),
     ignoreTerminal = false,
-  ) {
+    actorAccountId?: number,
+  ): Promise<PaymentTransitionResult> {
     const current = await this.lockPaymentRecord(tx, paymentId);
     if (!current) {
       throw new NotFoundException('Payment not found.');
@@ -1395,7 +1612,59 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
       );
     }
 
-    if (status === PaymentStatus.Completed || status === PaymentStatus.Failed) {
+    if (
+      status === PaymentStatus.FundsHeld ||
+      status === PaymentStatus.Completed ||
+      status === PaymentStatus.Failed
+    ) {
+      const movement = {
+        [PaymentStatus.FundsHeld]: {
+          action: 'payment.funds_held',
+          reason: 'payment_authorized',
+        },
+        [PaymentStatus.Completed]: {
+          action: 'payment.funds_captured',
+          reason: 'biller_payment_completed',
+        },
+        [PaymentStatus.Failed]: {
+          action: 'payment.funds_released',
+          reason: 'biller_payment_failed',
+        },
+      }[status];
+      await tx.auditRecord.create({
+        data: {
+          actorAccountId: actorAccountId ?? current.wallet.accountId,
+          action: movement.action,
+          entityType: 'Payment',
+          entityId: paymentId,
+          reason: movement.reason,
+          details: {
+            oldStatus: current.status,
+            newStatus: status,
+            amount: current.totalAmount.toFixed(2),
+            currency: current.wallet.currency,
+          },
+          createdAt: now,
+        },
+      });
+    }
+
+    if (status === PaymentStatus.Failed) {
+      return this.transitionPaymentInTransaction(
+        tx,
+        paymentId,
+        PaymentStatus.Refunded,
+        billerReference,
+        now,
+        ignoreTerminal,
+        actorAccountId,
+      );
+    }
+
+    if (
+      status === PaymentStatus.Completed ||
+      status === PaymentStatus.Refunded
+    ) {
       await this.notifications.enqueuePaymentNotifications(tx, {
         accountId: current.wallet.accountId,
         paymentId,
@@ -1450,15 +1719,12 @@ function getPaymentOutcomeStatus(result: BillerPaymentResult): PaymentStatus {
 function isTerminalPaymentStatus(status: PaymentStatus): boolean {
   return (
     status === PaymentStatus.Completed ||
-    status === PaymentStatus.Failed ||
     status === PaymentStatus.Rejected ||
     status === PaymentStatus.Refunded
   );
 }
 
-function dispatchStateForPayment(
-  status: PaymentStatus,
-): PaymentDispatchState {
+function dispatchStateForPayment(status: PaymentStatus): PaymentDispatchState {
   if (status === PaymentStatus.Completed) {
     return PaymentDispatchState.Completed;
   }
@@ -1517,6 +1783,7 @@ function serializePayment(payment: {
   serviceFee: { toFixed: (decimalPlaces: number) => string };
   totalAmount: { toFixed: (decimalPlaces: number) => string };
   status: string;
+  rejectionReason?: string | null;
   billerReference: string | null;
   createdAt: Date;
 }) {
@@ -1527,6 +1794,9 @@ function serializePayment(payment: {
     serviceFee: payment.serviceFee.toFixed(2),
     totalAmount: payment.totalAmount.toFixed(2),
     status: payment.status,
+    ...(payment.rejectionReason
+      ? { rejectionReason: payment.rejectionReason }
+      : {}),
     billerReference: payment.billerReference,
     createdAt: payment.createdAt,
   };

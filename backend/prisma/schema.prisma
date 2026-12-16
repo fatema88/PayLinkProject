@@ -94,6 +94,7 @@ model Account {
   accountType       AccountType       @map("account_type")
   verificationLevel VerificationLevel @map("verification_level")
   status            AccountStatus
+  temporarilyBlockedUntil DateTime?   @map("temporarily_blocked_until") @db.Timestamptz(6)
   createdAt         DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
   wallet            Wallet?
   agent             Agent?
@@ -224,6 +225,7 @@ model Payment {
   totalAmount     Decimal                @map("total_amount") @db.Decimal(12, 2)
   agentCommission Decimal                @map("agent_commission") @db.Decimal(12, 2)
   status          PaymentStatus
+  rejectionReason String?                @map("rejection_reason") @db.VarChar(500)
   billerReference String?                @map("biller_reference")
   createdAt       DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
   wallet          Wallet                 @relation(fields: [walletId], references: [id])
@@ -402,6 +404,7 @@ model SettlementFile {
   id           Int                   @id @default(autoincrement()) @map("settlement_id")
   providerName String                @map("provider_name")
   fileName     String                @map("file_name")
+  settlementDate DateTime             @default(now()) @map("settlement_date") @db.Date
   content      Json                  @db.JsonB
   status       String
   createdAt    DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)

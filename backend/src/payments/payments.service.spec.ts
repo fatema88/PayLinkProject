@@ -81,6 +81,7 @@ describe('PaymentsService', () => {
   let adapterStatus: AsyncMock;
   let adapterReplaySafe: boolean;
   let currentPaymentStatus: string;
+  let currentRejectionReason: string | null;
   let currentBillerReference: string | null;
   let currentProviderName: string;
   let dispatchRecord: DispatchTestRecord | null;
@@ -96,6 +97,8 @@ describe('PaymentsService', () => {
       update: AsyncMock;
       findFirst: AsyncMock;
       findUnique: AsyncMock;
+      aggregate: AsyncMock;
+      count: AsyncMock;
     };
     paymentIdempotency: {
       findUnique: AsyncMock;
@@ -118,13 +121,19 @@ describe('PaymentsService', () => {
       findUnique: AsyncMock;
       create: AsyncMock;
     };
+    account: {
+      findUnique: AsyncMock;
+      update: AsyncMock;
+    };
+    paymentLimit: { findUnique: AsyncMock };
+    ledgerEntry: { groupBy: AsyncMock };
+    auditRecord: { create: AsyncMock };
   };
   let originalFingerprintSecret: string | undefined;
   let originalDispatchKey: string | undefined;
 
   beforeEach(() => {
-    originalFingerprintSecret =
-      process.env['BILL_INQUIRY_FINGERPRINT_SECRET'];
+    originalFingerprintSecret = process.env['BILL_INQUIRY_FINGERPRINT_SECRET'];
     originalDispatchKey = process.env['PAYMENT_DISPATCH_ENCRYPTION_KEY'];
     process.env['BILL_INQUIRY_FINGERPRINT_SECRET'] =
       'test-fingerprint-secret-with-at-least-32-bytes';
@@ -167,6 +176,7 @@ describe('PaymentsService', () => {
     adapterStatus = jest.fn<(...args: unknown[]) => Promise<unknown>>();
     adapterReplaySafe = false;
     currentPaymentStatus = 'Completed';
+    currentRejectionReason = null;
     currentBillerReference = 'provider-ref';
     currentProviderName = 'ElectroCo';
     dispatchRecord = null;
@@ -179,6 +189,10 @@ describe('PaymentsService', () => {
         update: paymentUpdate,
         findFirst: transactionPaymentFindFirst,
         findUnique: transactionPaymentFindUnique,
+        aggregate: jest.fn().mockResolvedValue({
+          _sum: { totalAmount: new Prisma.Decimal('0.00') },
+        }),
+        count: paymentCount,
       },
       paymentIdempotency: {
         findUnique: idempotencyFindUnique,
@@ -201,8 +215,34 @@ describe('PaymentsService', () => {
         findUnique: callbackFindUnique,
         create: callbackCreate,
       },
+      account: {
+        findUnique: jest.fn().mockResolvedValue({
+          status: 'Active',
+          verificationLevel: 'Basic',
+          temporarilyBlockedUntil: null,
+        }),
+        update: jest.fn().mockResolvedValue({}),
+      },
+      paymentLimit: {
+        findUnique: jest.fn().mockResolvedValue({
+          dailyLimit: new Prisma.Decimal('5000.00'),
+          minPayment: new Prisma.Decimal('5.00'),
+          maxPayment: new Prisma.Decimal('10000.00'),
+          isActive: true,
+        }),
+      },
+      ledgerEntry: {
+        groupBy: jest.fn().mockResolvedValue([
+          {
+            balanceType: 'Available',
+            _sum: { amount: new Prisma.Decimal('1000.00') },
+          },
+        ]),
+      },
+      auditRecord: { create: jest.fn().mockResolvedValue({}) },
     };
     rawQuery.mockResolvedValue([{ wallet_id: 9 }]);
+    paymentCount.mockResolvedValue(0);
     rawExecute.mockImplementation(async (...args: unknown[]) => {
       const [template, ...values] = args;
       const query = (template as TemplateStringsArray).join(' ');
@@ -316,27 +356,39 @@ describe('PaymentsService', () => {
     });
     paymentCreate.mockImplementation(async (argument: unknown) => {
       const options = argument as {
-        data: { billerReference: string | null };
+        data: {
+          billerReference: string | null;
+          rejectionReason?: string;
+        };
       };
       currentPaymentStatus = 'Initiated';
+      currentRejectionReason = options.data.rejectionReason ?? null;
       currentBillerReference = options.data.billerReference;
       return {
         ...paymentRecord(),
         status: 'Initiated',
         walletId: 9,
         billInquiryId: 83,
+        rejectionReason: options.data.rejectionReason ?? null,
       };
     });
     paymentUpdate.mockImplementation(async (argument: unknown) => {
       const options = argument as {
-        data: { status: string; billerReference?: string | null };
+        data: {
+          status: string;
+          billerReference?: string | null;
+          rejectionReason?: string;
+        };
       };
       currentPaymentStatus = options.data.status;
+      currentRejectionReason =
+        options.data.rejectionReason ?? currentRejectionReason;
       currentBillerReference =
         options.data.billerReference ?? currentBillerReference;
       return {
         ...paymentRecord(),
         status: options.data.status,
+        rejectionReason: currentRejectionReason,
         billerReference: currentBillerReference,
       };
     });
@@ -345,9 +397,10 @@ describe('PaymentsService', () => {
         status: currentPaymentStatus,
         billerReference: currentBillerReference,
       }),
+      rejectionReason: currentRejectionReason,
       walletId: 9,
       totalAmount: new Prisma.Decimal('352.50'),
-      wallet: { accountId: 17 },
+      wallet: { accountId: 17, currency: 'EGP' },
       service: { biller: { name: currentProviderName } },
     }));
     transactionPaymentFindFirst.mockResolvedValue(refundablePayment());
@@ -388,12 +441,10 @@ describe('PaymentsService', () => {
           data['submissionAttempts'] !== null
             ? dispatchRecord.submissionAttempts +
               Number(
-                (data['submissionAttempts'] as { increment: number })
-                  .increment,
+                (data['submissionAttempts'] as { increment: number }).increment,
               )
             : Number(
-                data['submissionAttempts'] ??
-                  dispatchRecord.submissionAttempts,
+                data['submissionAttempts'] ?? dispatchRecord.submissionAttempts,
               ),
         statusCheckAttempts: Number(
           data['statusCheckAttempts'] ?? dispatchRecord.statusCheckAttempts,
@@ -561,9 +612,9 @@ describe('PaymentsService', () => {
   it('returns Not Found for a payment not owned by the customer', async () => {
     paymentFindFirst.mockResolvedValue(null);
 
-    await expect(
-      service.getPayment(customer, 51),
-    ).rejects.toBeInstanceOf(NotFoundException);
+    await expect(service.getPayment(customer, 51)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
     expect(paymentFindFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
@@ -577,9 +628,9 @@ describe('PaymentsService', () => {
   it('returns a receipt using only persisted payment fields', async () => {
     paymentFindFirst.mockResolvedValue(paymentRecord());
 
-    await expect(
-      service.getPaymentReceipt(customer, 51),
-    ).resolves.toEqual(serializedPayment());
+    await expect(service.getPaymentReceipt(customer, 51)).resolves.toEqual(
+      serializedPayment(),
+    );
   });
 
   it('returns Not Found for a receipt not owned by the customer', async () => {
@@ -602,9 +653,9 @@ describe('PaymentsService', () => {
   });
 
   it('creates a payment from persisted inquiry amounts and captures completed funds', async () => {
-    await expect(service.createPayment(customer, createInput())).resolves.toEqual(
-      { ...serializedPayment(), status: 'Completed' },
-    );
+    await expect(
+      service.createPayment(customer, createInput()),
+    ).resolves.toEqual({ ...serializedPayment(), status: 'Completed' });
     expect(walletHold).toHaveBeenCalledWith(
       transaction,
       51,
@@ -628,6 +679,7 @@ describe('PaymentsService', () => {
       amount: '350.00',
       signal: expect.any(AbortSignal),
     });
+
     expect(dispatchCreate).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
@@ -654,6 +706,24 @@ describe('PaymentsService', () => {
       9,
       new Prisma.Decimal('352.50'),
     );
+    expect(transaction.auditRecord.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          action: 'payment.funds_held',
+          entityId: 51,
+          reason: 'payment_authorized',
+        }),
+      }),
+    );
+    expect(transaction.auditRecord.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          action: 'payment.funds_captured',
+          entityId: 51,
+          reason: 'biller_payment_completed',
+        }),
+      }),
+    );
     expect(notificationEnqueue).toHaveBeenCalledWith(
       transaction,
       expect.objectContaining({
@@ -676,6 +746,37 @@ describe('PaymentsService', () => {
     expect(
       idempotencyData.expiresAt.getTime() - idempotencyData.createdAt.getTime(),
     ).toBe(24 * 60 * 60 * 1000);
+  });
+
+  it('records a rejected sixth attempt and temporarily blocks the account', async () => {
+    paymentCount.mockResolvedValue(5);
+
+    await expect(
+      service.createPayment(customer, createInput()),
+    ).resolves.toMatchObject({
+      status: 'Rejected',
+      rejectionReason: expect.stringContaining('More than 5 payment attempts'),
+    });
+
+    expect(paymentCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: 'Initiated',
+          rejectionReason: expect.stringContaining(
+            'More than 5 payment attempts',
+          ),
+        }),
+      }),
+    );
+    expect(transaction.account.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: { temporarilyBlockedUntil: expect.any(Date) },
+      }),
+    );
+    expect(transaction.auditRecord.create).toHaveBeenCalled();
+    expect(idempotencyCreate).toHaveBeenCalled();
+    expect(adapterPay).not.toHaveBeenCalled();
+    expect(walletHold).not.toHaveBeenCalled();
   });
 
   it('creates a pending refund request without changing payment or wallet state', async () => {
@@ -810,10 +911,10 @@ describe('PaymentsService', () => {
   it('maps a concurrent refund-request unique-key collision to conflict', async () => {
     rawQuery.mockResolvedValue([{ payment_id: 51 }]);
     refundRequestCreate.mockRejectedValue(
-      new Prisma.PrismaClientKnownRequestError(
-        'Unique constraint failed.',
-        { code: 'P2002', clientVersion: 'test' },
-      ),
+      new Prisma.PrismaClientKnownRequestError('Unique constraint failed.', {
+        code: 'P2002',
+        clientVersion: 'test',
+      }),
     );
 
     await expect(
@@ -867,7 +968,13 @@ describe('PaymentsService', () => {
       Buffer.from(JSON.stringify(callback)),
     );
 
-    expect(currentPaymentStatus).toBe('Failed');
+    expect(currentPaymentStatus).toBe('Refunded');
+    expect(paymentHistoryCreate).toHaveBeenLastCalledWith({
+      data: expect.objectContaining({
+        oldStatus: 'Failed',
+        newStatus: 'Refunded',
+      }),
+    });
     expect(walletRelease).toHaveBeenCalledTimes(1);
     expect(walletCapture).not.toHaveBeenCalled();
   });
@@ -1093,7 +1200,9 @@ describe('PaymentsService', () => {
   });
 
   it('does not contact the adapter when the wallet cannot hold funds', async () => {
-    walletHold.mockRejectedValue(new BadRequestException('Insufficient funds.'));
+    walletHold.mockRejectedValue(
+      new BadRequestException('Insufficient funds.'),
+    );
     await expect(
       service.createPayment(customer, createInput()),
     ).rejects.toBeInstanceOf(BadRequestException);
@@ -1105,7 +1214,7 @@ describe('PaymentsService', () => {
     adapterPay.mockResolvedValue({ status: 'Failed' });
     await expect(
       service.createPayment(customer, createInput()),
-    ).resolves.toMatchObject({ status: 'Failed' });
+    ).resolves.toMatchObject({ status: 'Refunded' });
     expect(walletRelease).toHaveBeenCalledWith(
       transaction,
       51,
@@ -1327,12 +1436,12 @@ describe('PaymentsService', () => {
 
     expect(dispatchRecord.statusCheckAttempts).toBe(2);
     expect(dispatchRecord.state).toBe('AwaitingStatus');
-    expect(dispatchRecord.nextAttemptAt.getTime() - beforeSecondCheck).toBeGreaterThan(
-      14 * 60_000,
-    );
-    expect(dispatchRecord.nextAttemptAt.getTime() - beforeSecondCheck).toBeLessThan(
-      16 * 60_000,
-    );
+    expect(
+      dispatchRecord.nextAttemptAt.getTime() - beforeSecondCheck,
+    ).toBeGreaterThan(14 * 60_000);
+    expect(
+      dispatchRecord.nextAttemptAt.getTime() - beforeSecondCheck,
+    ).toBeLessThan(16 * 60_000);
 
     dispatchRecord = {
       ...dispatchRecord,

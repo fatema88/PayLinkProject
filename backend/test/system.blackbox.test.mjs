@@ -134,25 +134,22 @@ test('PayLink black-box system flow', { timeout: 180_000 }, async (t) => {
       idempotencyKey,
       fields: customer.fields,
     };
-    payment = await api('/payments', {
-      method: 'POST',
-      token: customer.token,
-      body: requestBody,
-      expectedStatus: 201,
-    });
-    assert.equal(payment.status, 'Completed');
+    const parallelResponses = await Promise.all(
+      Array.from({ length: 100 }, () =>
+        api('/payments', {
+          method: 'POST',
+          token: customer.token,
+          body: requestBody,
+          expectedStatus: 201,
+        }),
+      ),
+    );
+    payment = parallelResponses[0];
+    assert.ok(payment, 'The concurrent payment requests returned no response.');
     assert.ok(Number.isInteger(payment.id));
-
-    const repeatedPayment = await api('/payments', {
-      method: 'POST',
-      token: customer.token,
-      body: requestBody,
-      expectedStatus: 201,
-    });
-    assert.equal(
-      repeatedPayment.id,
-      payment.id,
-      'A repeated idempotency key created a second payment.',
+    assert.ok(
+      parallelResponses.every((result) => result.id === payment.id),
+      'Concurrent requests with the same idempotency key created multiple payments.',
     );
 
     const paymentDetails = await api(`/payments/${payment.id}`, {
@@ -190,6 +187,37 @@ test('PayLink black-box system flow', { timeout: 180_000 }, async (t) => {
       token: customer.token,
     });
     assert.ok(Array.isArray(transactions.items));
+
+    const fraudRejections = [];
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      fraudRejections.push(
+        await api('/payments', {
+          method: 'POST',
+          token: customer.token,
+          body: {
+            ...requestBody,
+            idempotencyKey: `${idempotencyKey}-fraud-${attempt}`,
+          },
+          expectedStatus: 201,
+        }),
+      );
+    }
+    assert.ok(
+      fraudRejections
+        .slice(0, 4)
+        .every(
+          (rejection) =>
+            rejection.status === 'Rejected' &&
+            rejection.rejectionReason === 'Insufficient available funds.',
+        ),
+      'Expected low-balance attempts to be rejected with a clear reason.',
+    );
+    assert.equal(fraudRejections[4]?.status, 'Rejected');
+    assert.match(
+      fraudRejections[4]?.rejectionReason ?? '',
+      /More than 5 payment attempts/,
+      'The sixth attempt should be rejected by the velocity rule.',
+    );
 
     refundRequest = await api(`/payments/${payment.id}/refund-requests`, {
       method: 'POST',
@@ -266,6 +294,7 @@ test('PayLink black-box system flow', { timeout: 180_000 }, async (t) => {
         body: {
           providerName: 'ElectroCo',
           fileName: `system-test-${nonce}.json`,
+          settlementDate: cairoDateString(),
           rows: [
             {
               billerReference: payment.billerReference,
@@ -335,6 +364,21 @@ test('PayLink black-box system flow', { timeout: 180_000 }, async (t) => {
 async function step(t, name, run) {
   await run();
   t.diagnostic(`PASS ${name}`);
+}
+
+function cairoDateString(date = new Date()) {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Africa/Cairo',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    })
+      .formatToParts(date)
+      .filter((part) => part.type !== 'literal')
+      .map((part) => [part.type, part.value]),
+  );
+  return `${parts.year}-${parts.month}-${parts.day}`;
 }
 
 async function registerAndLogin(accountType, nonce, suffix) {

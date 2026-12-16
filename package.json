@@ -1,6 +1,8 @@
 {
   "scripts": {
-    "test:system": "npm --prefix backend run test:system"
+    "test:system": "npm --prefix backend run test:system",
+    "frontend:dev": "npm --prefix frontend run dev",
+    "frontend:build": "npm --prefix frontend run build"
   },
   "dependencies": {
     "@nestjs/authentication": "^1.0.0",
