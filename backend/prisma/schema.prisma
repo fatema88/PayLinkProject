@@ -379,3 +379,41 @@ model AuditRecord {
   @@index([entityType, entityId])
   @@map("audit_record")
 }
+
+model PaymentLimit {
+  id                Int              @id @default(autoincrement()) @map("limit_id")
+  verificationLevel VerificationLevel @unique @map("verification_level")
+  dailyLimit        Decimal          @map("daily_limit") @db.Decimal(12, 2)
+  minPayment        Decimal          @map("min_payment") @db.Decimal(12, 2)
+  maxPayment        Decimal          @map("max_payment") @db.Decimal(12, 2)
+  isActive          Boolean          @default(true) @map("is_active")
+
+  @@map("payment_limit")
+}
+
+model SettlementFile {
+  id           Int                   @id @default(autoincrement()) @map("settlement_id")
+  providerName String                @map("provider_name")
+  fileName     String                @map("file_name")
+  content      Json                  @db.JsonB
+  status       String
+  createdAt    DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  reports      ReconciliationReport[]
+
+  @@index([providerName, createdAt])
+  @@map("settlement_file")
+}
+
+model ReconciliationReport {
+  id            Int           @id @default(autoincrement()) @map("report_id")
+  settlementId  Int           @map("settlement_id")
+  status        String
+  matchedCount  Int           @map("matched_count")
+  mismatchedCount Int         @map("mismatched_count")
+  differences   Json          @db.JsonB
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  settlement    SettlementFile @relation(fields: [settlementId], references: [id], onDelete: Restrict)
+
+  @@index([status, createdAt])
+  @@map("reconciliation_report")
+}
