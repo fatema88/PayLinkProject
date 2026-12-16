@@ -31,6 +31,7 @@ import {
   getBillInquiryFingerprintSecret,
   matchesBillInquiryFingerprint,
 } from '../bill-inquiries/bill-inquiry-fingerprint';
+import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { WalletService } from '../wallet/wallet.service';
 import {
@@ -135,6 +136,7 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
     private readonly prisma: PrismaService,
     private readonly adapterFactory: BillerAdapterFactory,
     private readonly walletService: WalletService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   onModuleInit(): void {
@@ -1320,6 +1322,7 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
         ...PAYMENT_SELECT,
         walletId: true,
         totalAmount: true,
+        wallet: { select: { accountId: true } },
         service: { select: { biller: { select: { name: true } } } },
       },
     });
@@ -1390,6 +1393,19 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
         current.walletId,
         current.totalAmount,
       );
+    }
+
+    if (status === PaymentStatus.Completed || status === PaymentStatus.Failed) {
+      await this.notifications.enqueuePaymentNotifications(tx, {
+        accountId: current.wallet.accountId,
+        paymentId,
+        status,
+        billerName: current.service.biller.name,
+        billAmount: current.billAmount,
+        serviceFee: current.serviceFee,
+        totalAmount: current.totalAmount,
+        reference: updated.billerReference,
+      });
     }
     return updated;
   }

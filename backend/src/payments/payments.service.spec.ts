@@ -64,6 +64,7 @@ describe('PaymentsService', () => {
   let paymentCreate: AsyncMock;
   let paymentUpdate: AsyncMock;
   let paymentHistoryCreate: AsyncMock;
+  let notificationEnqueue: AsyncMock;
   let transactionPaymentFindFirst: AsyncMock;
   let transactionPaymentFindUnique: AsyncMock;
   let refundRequestFindUnique: AsyncMock;
@@ -145,6 +146,7 @@ describe('PaymentsService', () => {
     paymentCreate = jest.fn<(...args: unknown[]) => Promise<unknown>>();
     paymentUpdate = jest.fn<(...args: unknown[]) => Promise<unknown>>();
     paymentHistoryCreate = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+    notificationEnqueue = jest.fn<(...args: unknown[]) => Promise<unknown>>();
     transactionPaymentFindFirst =
       jest.fn<(...args: unknown[]) => Promise<unknown>>();
     transactionPaymentFindUnique =
@@ -345,6 +347,7 @@ describe('PaymentsService', () => {
       }),
       walletId: 9,
       totalAmount: new Prisma.Decimal('352.50'),
+      wallet: { accountId: 17 },
       service: { biller: { name: currentProviderName } },
     }));
     transactionPaymentFindFirst.mockResolvedValue(refundablePayment());
@@ -482,9 +485,12 @@ describe('PaymentsService', () => {
       releaseHeldFunds: walletRelease,
     };
 
-    service = new PaymentsService({
-      ...prisma,
-    } as unknown as PrismaService, adapterFactory as never, walletService as never);
+    service = new PaymentsService(
+      { ...prisma } as unknown as PrismaService,
+      adapterFactory as never,
+      walletService as never,
+      { enqueuePaymentNotifications: notificationEnqueue } as never,
+    );
   });
 
   afterEach(() => {
@@ -647,6 +653,16 @@ describe('PaymentsService', () => {
       51,
       9,
       new Prisma.Decimal('352.50'),
+    );
+    expect(notificationEnqueue).toHaveBeenCalledWith(
+      transaction,
+      expect.objectContaining({
+        accountId: 17,
+        paymentId: 51,
+        status: 'Completed',
+        billerName: 'ElectroCo',
+        reference: 'provider-ref',
+      }),
     );
     const firstIdempotencyCall = idempotencyCreate.mock.calls[0];
     if (!firstIdempotencyCall) {

@@ -72,6 +72,24 @@ value or a deployment secret store, and never commit the actual secret value.
 - `GET /auth/me` returns the authenticated account. Send the token in
   `Authorization: Bearer <accessToken>`.
 
+## Notifications API
+
+- `GET /notifications` lists notifications belonging to the authenticated
+  account, newest first.
+- `PATCH /notifications/:notificationId/read` marks an owned notification as
+  read. A notification owned by another account is returned as not found.
+- `GET /admin/notifications/failed` lists undelivered notifications; Admin
+  access is required.
+- `POST /admin/notifications/:id/retry` resets an undelivered notification to
+  Pending. The background dispatcher attempts delivery again, with up to three
+  retries after the initial attempt.
+
+Completed and failed payment state changes enqueue SMS and push notifications
+in the same database transaction. A leased background dispatcher retries
+delivery failures without changing payment state. The included
+`SimulatedNotificationSender` logs accepted deliveries for local development;
+connect real SMS and push providers by replacing that sender before production.
+
 ## Admin, Support, and Reconciliation API
 
 The operations endpoints use JWT bearer authentication and enforce role
