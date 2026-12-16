@@ -177,9 +177,36 @@ $ npm run test
 # e2e tests
 $ npm run test:e2e
 
+# black-box system test (requires the local API and mock billers to be running)
+$ npm run test:system
+
 # test coverage
 $ npm run test:cov
 ```
+
+The black-box test talks to the running API over HTTP only. It exercises
+registration/login, all three biller inquiry adapters, wallet funding, payment
+and idempotency, ledger/receipt, refunds, notifications, and account/role
+isolation. If staff credentials are configured, it also tests support,
+reconciliation, and admin read APIs. It creates uniquely named customer/agent
+accounts and financial test records, so run it only against a disposable or
+development environment.
+
+The target defaults to `http://127.0.0.1:3000`. To use another local API set
+`PAYLINK_SYSTEM_BASE_URL`. Remote targets are blocked unless
+`PAYLINK_SYSTEM_ALLOW_REMOTE=true` is explicitly set. Optional credentials:
+
+```powershell
+$env:PAYLINK_SYSTEM_SUPPORT_EMAIL = 'support@example.test'
+$env:PAYLINK_SYSTEM_SUPPORT_PASSWORD = '...'
+$env:PAYLINK_SYSTEM_ADMIN_EMAIL = 'admin@example.test'
+$env:PAYLINK_SYSTEM_ADMIN_PASSWORD = '...'
+npm run test:system
+```
+
+Staff credentials are read from environment variables and are never printed.
+Without them, the test still verifies that customer accounts are denied access
+to staff APIs, and reports staff success paths as skipped in the test output.
 
 ## Deployment
 
