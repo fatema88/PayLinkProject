@@ -181,6 +181,38 @@ describe('NotificationsService', () => {
         }),
       ]),
     });
+
+  });
+
+  it('sends the failure notice after the automatic refund transition', async () => {
+    const createMany = jest.fn(async () => ({ count: 2 }));
+
+    await service.enqueuePaymentNotifications(
+      { notification: { createMany } } as never,
+      {
+        accountId: customer.id,
+        paymentId: 53,
+        status: PaymentStatus.Refunded,
+        billerName: 'AquaCo',
+        billAmount: new Prisma.Decimal('120.00'),
+        serviceFee: new Prisma.Decimal('3.00'),
+        totalAmount: new Prisma.Decimal('123.00'),
+        reference: 'REF-53',
+      },
+    );
+
+    expect(createMany).toHaveBeenCalledWith({
+      data: expect.arrayContaining([
+        expect.objectContaining({
+          channel: NotificationChannel.SMS,
+          message: expect.stringContaining('returned to your wallet'),
+        }),
+        expect.objectContaining({
+          channel: NotificationChannel.Push,
+          message: expect.stringContaining('returned to your wallet'),
+        }),
+      ]),
+    });
   });
 
   it('does not enqueue notifications before a terminal payment outcome', async () => {

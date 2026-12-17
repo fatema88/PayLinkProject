@@ -8,15 +8,22 @@ import { Prisma } from '../../generated/prisma/client';
 import {
   AccountStatus,
   AccountType,
+  NotificationChannel,
+  NotificationDeliveryStatus,
   VerificationLevel,
 } from '../../generated/prisma/enums';
 import type { AuthenticatedAccount } from '../auth/auth.types';
+import { cairoDayBounds } from '../common/cairo-date';
+import { PaymentsService } from '../payments/payments.service';
 import { PrismaService } from '../prisma/prisma.service';
 import type { SettlementInput } from './operations.dto';
 
 @Injectable()
 export class OperationsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly payments: PaymentsService,
+  ) {}
 
   async verifyCustomer(actor: AuthenticatedAccount, customerId: number) {
     ensureAdmin(actor);
@@ -63,7 +70,9 @@ export class OperationsService {
     });
     await this.writeAudit(
       actor,
-      status === AccountStatus.Blocked ? 'ACCOUNT_BLOCKED' : 'ACCOUNT_UNBLOCKED',
+      status === AccountStatus.Blocked
+        ? 'ACCOUNT_BLOCKED'
+        : 'ACCOUNT_UNBLOCKED',
       'Account',
       accountId,
       'account_status_changed',
@@ -109,30 +118,81 @@ export class OperationsService {
 
   async approveRefund(actor: AuthenticatedAccount, requestId: number) {
     ensureSupportOrAdmin(actor);
-    const request = await this.prisma.refundRequest.findUnique({
-      where: { id: requestId },
-    });
-    if (!request) {
-      throw new NotFoundException(`Refund request ${requestId} not found.`);
-    }
-    if (request.status !== 'Pending' && request.status !== 'PendingReview') {
-      throw new BadRequestException(
-        `Refund request ${requestId} cannot be approved from status ${request.status}.`,
+    return this.prisma.$transaction(async (transaction) => {
+      const request = await transaction.refundRequest.findUnique({
+        where: { id: requestId },
+        include: {
+          payment: {
+            select: {
+              status: true,
+              walletId: true,
+              wallet: { select: { accountId: true } },
+            },
+          },
+        },
+      });
+      if (!request) {
+        throw new NotFoundException(`Refund request ${requestId} not found.`);
+      }
+      if (request.status !== 'Pending' && request.status !== 'PendingReview') {
+        throw new BadRequestException(
+          `Refund request ${requestId} cannot be approved from status ${request.status}.`,
+        );
+      }
+      if (request.payment.status !== 'Completed') {
+        throw new BadRequestException(
+          'Only completed payments can be refunded.',
+        );
+      }
+
+      const claimed = await transaction.refundRequest.updateMany({
+        where: {
+          id: requestId,
+          status: { in: ['Pending', 'PendingReview'] },
+        },
+        data: { status: 'Approved', supportAccountId: actor.id },
+      });
+      if (claimed.count !== 1) {
+        throw new BadRequestException(
+          `Refund request ${requestId} is no longer pending review.`,
+        );
+      }
+
+      const updated = await transaction.refundRequest.update({
+        where: { id: requestId },
+        data: { status: 'Approved', supportAccountId: actor.id },
+      });
+      await transaction.ledgerEntry.create({
+        data: {
+          walletId: request.payment.walletId,
+          paymentId: request.paymentId,
+          entryType: 'RefundCredit',
+          balanceType: 'Available',
+          amount: request.amount,
+        },
+      });
+      await transaction.auditRecord.create({
+        data: {
+          actorAccountId: actor.id,
+          action: 'REFUND_REQUEST_APPROVED',
+          entityType: 'RefundRequest',
+          entityId: requestId,
+          reason: 'refund_approved',
+          details: {
+            paymentId: request.paymentId,
+            amount: decimalText(request.amount),
+          },
+        },
+      });
+      await this.enqueueRefundDecision(
+        transaction,
+        request.payment.wallet.accountId,
+        request.paymentId,
+        request.amount,
+        'approved',
       );
-    }
-    const updated = await this.prisma.refundRequest.update({
-      where: { id: requestId },
-      data: { status: 'Approved', supportAccountId: actor.id },
+      return updated;
     });
-    await this.writeAudit(
-      actor,
-      'REFUND_REQUEST_APPROVED',
-      'RefundRequest',
-      requestId,
-      'refund_approved',
-      { paymentId: request.paymentId, amount: decimalText(request.amount) },
-    );
-    return updated;
   }
 
   async rejectRefund(
@@ -142,30 +202,63 @@ export class OperationsService {
   ) {
     ensureSupportOrAdmin(actor);
     const reason = parseRejectReason(input);
-    const request = await this.prisma.refundRequest.findUnique({
-      where: { id: requestId },
-    });
-    if (!request) {
-      throw new NotFoundException(`Refund request ${requestId} not found.`);
-    }
-    if (request.status !== 'Pending' && request.status !== 'PendingReview') {
-      throw new BadRequestException(
-        `Refund request ${requestId} cannot be rejected from status ${request.status}.`,
+    return this.prisma.$transaction(async (transaction) => {
+      const request = await transaction.refundRequest.findUnique({
+        where: { id: requestId },
+        include: {
+          payment: {
+            select: { wallet: { select: { accountId: true } } },
+          },
+        },
+      });
+      if (!request) {
+        throw new NotFoundException(`Refund request ${requestId} not found.`);
+      }
+      if (request.status !== 'Pending' && request.status !== 'PendingReview') {
+        throw new BadRequestException(
+          `Refund request ${requestId} cannot be rejected from status ${request.status}.`,
+        );
+      }
+
+      const claimed = await transaction.refundRequest.updateMany({
+        where: {
+          id: requestId,
+          status: { in: ['Pending', 'PendingReview'] },
+        },
+        data: { status: 'Rejected', supportAccountId: actor.id },
+      });
+      if (claimed.count !== 1) {
+        throw new BadRequestException(
+          `Refund request ${requestId} is no longer pending review.`,
+        );
+      }
+
+      const updated = await transaction.refundRequest.update({
+        where: { id: requestId },
+        data: { status: 'Rejected', supportAccountId: actor.id },
+      });
+      await transaction.auditRecord.create({
+        data: {
+          actorAccountId: actor.id,
+          action: 'REFUND_REQUEST_REJECTED',
+          entityType: 'RefundRequest',
+          entityId: requestId,
+          reason,
+          details: {
+            paymentId: request.paymentId,
+            amount: decimalText(request.amount),
+          },
+        },
+      });
+      await this.enqueueRefundDecision(
+        transaction,
+        request.payment.wallet.accountId,
+        request.paymentId,
+        request.amount,
+        'rejected',
       );
-    }
-    const updated = await this.prisma.refundRequest.update({
-      where: { id: requestId },
-      data: { status: 'Rejected', supportAccountId: actor.id },
+      return updated;
     });
-    await this.writeAudit(
-      actor,
-      'REFUND_REQUEST_REJECTED',
-      'RefundRequest',
-      requestId,
-      reason,
-      { paymentId: request.paymentId, amount: decimalText(request.amount) },
-    );
-    return updated;
   }
 
   async listLimits(actor: AuthenticatedAccount) {
@@ -176,7 +269,11 @@ export class OperationsService {
     });
   }
 
-  async updateLimit(actor: AuthenticatedAccount, limitId: number, input: unknown) {
+  async updateLimit(
+    actor: AuthenticatedAccount,
+    limitId: number,
+    input: unknown,
+  ) {
     ensureAdmin(actor);
     const body = parseLimitInput(input);
     const existing = await this.prisma.paymentLimit.findUnique({
@@ -202,66 +299,159 @@ export class OperationsService {
 
   async uploadSettlement(actor: AuthenticatedAccount, input: SettlementInput) {
     ensureSupportOrAdmin(actor);
-    if (!input.providerName.trim() || !input.fileName.trim() || !input.rows.length) {
+    if (
+      !input.providerName.trim() ||
+      !input.fileName.trim() ||
+      !input.rows.length
+    ) {
       throw new BadRequestException(
         'providerName, fileName, and at least one settlement row are required.',
       );
     }
-
-    const references = input.rows
-      .map((row) => row['billerReference'])
-      .filter((value): value is string => typeof value === 'string')
-      .map((value) => value.trim())
-      .filter(Boolean);
-
-    const payments = await this.prisma.payment.findMany({
-      where: references.length
-        ? { billerReference: { in: references } }
-        : { id: -1 },
-      select: {
-        id: true,
-        billerReference: true,
-        totalAmount: true,
-        status: true,
-      },
-    });
-    const byReference = new Map(
-      payments.map((payment) => [payment.billerReference, payment]),
-    );
-    const differences: Prisma.InputJsonObject[] = [];
-    let matchedCount = 0;
-    for (const row of input.rows) {
-      const reference =
-        typeof row['billerReference'] === 'string'
-          ? row['billerReference'].trim()
-          : '';
-      const local = reference ? byReference.get(reference) : undefined;
-      if (!local) {
-        differences.push({ billerReference: reference, difference: 'Missing in PayLink' });
-        continue;
-      }
-      const settlementAmount = String(row['amount'] ?? '');
-      const localAmount = decimalText(local.totalAmount);
-      if (
-        settlementAmount !== '' &&
-        settlementAmount !== localAmount
-      ) {
-        differences.push({
-          billerReference: reference,
-          difference: 'Amount mismatch',
-          settlementAmount,
-          payLinkAmount: localAmount,
-        });
-      } else {
-        matchedCount++;
-      }
-    }
-
     return this.prisma.$transaction(async (transaction) => {
+      const { start, end } = cairoDayBounds(input.settlementDate);
+      const payments = await transaction.payment.findMany({
+        where: {
+          createdAt: { gte: start, lt: end },
+          service: {
+            is: {
+              biller: {
+                is: {
+                  name: { equals: input.providerName, mode: 'insensitive' },
+                },
+              },
+            },
+          },
+        },
+        select: {
+          id: true,
+          billerReference: true,
+          totalAmount: true,
+          status: true,
+        },
+      });
+      const byReference = new Map<string, (typeof payments)[number]>();
+      for (const payment of payments) {
+        if (payment.billerReference) {
+          byReference.set(payment.billerReference, payment);
+        }
+      }
+      const seenReferences = new Set<string>();
+      const differences: Prisma.InputJsonObject[] = [];
+      let matchedCount = 0;
+
+      for (const row of input.rows) {
+        const reference =
+          typeof row['billerReference'] === 'string'
+            ? row['billerReference'].trim()
+            : '';
+        const local = reference ? byReference.get(reference) : undefined;
+        if (!local) {
+          differences.push({
+            billerReference: reference,
+            difference: 'Missing in PayLink',
+          });
+          continue;
+        }
+        seenReferences.add(reference);
+
+        const rawStatus = row['status'];
+        const settlementOutcome = settlementPaymentOutcome(rawStatus);
+        const settlementAmount = row['amount'];
+        const amountIsValid =
+          typeof settlementAmount === 'string' &&
+          /^\d+(?:\.\d{1,2})?$/.test(settlementAmount);
+
+        if (local.status === 'Unknown' && settlementOutcome !== null) {
+          local.status = await this.payments.resolveUnknownFromSettlement(
+            transaction,
+            local.id,
+            settlementOutcome,
+            actor.id,
+          );
+        }
+
+        let isMismatch = false;
+        if (settlementOutcome === null) {
+          differences.push({
+            billerReference: reference,
+            difference: 'Invalid settlement status',
+          });
+          isMismatch = true;
+        } else if (
+          (settlementOutcome === 'paid' && local.status !== 'Completed') ||
+          (settlementOutcome === 'failed' &&
+            local.status !== 'Failed' &&
+            local.status !== 'Refunded' &&
+            local.status !== 'Rejected')
+        ) {
+          differences.push({
+            billerReference: reference,
+            difference: 'Payment status mismatch',
+            payLinkStatus: local.status,
+            ...(typeof rawStatus === 'string'
+              ? { settlementStatus: rawStatus }
+              : {}),
+          });
+          isMismatch = true;
+        }
+
+        if (!amountIsValid) {
+          differences.push({
+            billerReference: reference,
+            difference: 'Invalid settlement amount',
+          });
+          isMismatch = true;
+        } else if (
+          settlementOutcome === 'paid' &&
+          local.status === 'Completed'
+        ) {
+          const settlementDecimal = new Prisma.Decimal(settlementAmount);
+          const localDecimal = new Prisma.Decimal(
+            decimalText(local.totalAmount),
+          );
+          if (!settlementDecimal.eq(localDecimal)) {
+            differences.push({
+              billerReference: reference,
+              difference: 'Amount mismatch',
+              settlementAmount: settlementDecimal.toFixed(2),
+              payLinkAmount: localDecimal.toFixed(2),
+            });
+            isMismatch = true;
+          }
+        }
+
+        if (!isMismatch) {
+          matchedCount++;
+        }
+      }
+
+      for (const payment of payments) {
+        const reference = payment.billerReference ?? '';
+        if (payment.status === 'Unknown' && !seenReferences.has(reference)) {
+          await this.payments.resolveUnknownFromSettlement(
+            transaction,
+            payment.id,
+            'failed',
+            actor.id,
+          );
+        } else if (
+          payment.status === 'Completed' &&
+          !seenReferences.has(reference)
+        ) {
+          differences.push({
+            paymentId: payment.id,
+            billerReference: reference,
+            difference: 'Missing in settlement',
+          });
+        }
+      }
+
       const settlement = await transaction.settlementFile.create({
         data: {
           providerName: input.providerName,
           fileName: input.fileName,
+          settlementDate: new Date(`${input.settlementDate}T00:00:00.000Z`),
           content: input.rows as Prisma.InputJsonArray,
           status: 'Received',
         },
@@ -315,12 +505,18 @@ export class OperationsService {
       include: { settlement: true },
     });
     if (!report) {
-      throw new NotFoundException(`Reconciliation report ${reportId} not found.`);
+      throw new NotFoundException(
+        `Reconciliation report ${reportId} not found.`,
+      );
     }
     return report;
   }
 
-  async listAuditLogs(actor: AuthenticatedAccount, page: number, limit: number) {
+  async listAuditLogs(
+    actor: AuthenticatedAccount,
+    page: number,
+    limit: number,
+  ) {
     ensureAdmin(actor);
     const safePage = Number.isInteger(page) && page > 0 ? page : 1;
     const safeLimit =
@@ -331,7 +527,16 @@ export class OperationsService {
         skip,
         take: safeLimit,
         orderBy: { createdAt: 'desc' },
-        include: { actor: true },
+        include: {
+          actor: {
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              accountType: true,
+            },
+          },
+        },
       }),
       this.prisma.auditRecord.count(),
     ]);
@@ -360,7 +565,7 @@ export class OperationsService {
       this.prisma.payment.count({
         where: {
           createdAt: { gte: start, lt: end },
-          status: 'Failed',
+          status: { in: ['Failed', 'Refunded'] },
         },
       }),
     ]);
@@ -393,6 +598,31 @@ export class OperationsService {
       },
     });
   }
+
+  private enqueueRefundDecision(
+    transaction: Prisma.TransactionClient,
+    accountId: number,
+    paymentId: number,
+    amount: Prisma.Decimal,
+    decision: 'approved' | 'rejected',
+  ) {
+    const message =
+      decision === 'approved'
+        ? `Your refund request for ${amount.toFixed(2)} EGP was approved and credited to your wallet.`
+        : `Your refund request for ${amount.toFixed(2)} EGP was rejected.`;
+    return transaction.notification.createMany({
+      data: [NotificationChannel.SMS, NotificationChannel.Push].map(
+        (channel) => ({
+          accountId,
+          paymentId,
+          channel,
+          message,
+          deliveryStatus: NotificationDeliveryStatus.Pending,
+          nextAttemptAt: new Date(),
+        }),
+      ),
+    });
+  }
 }
 
 function ensureAdmin(actor: AuthenticatedAccount) {
@@ -419,7 +649,9 @@ function parseRejectReason(input: unknown): string {
     !Array.isArray(input) &&
     typeof (input as Record<string, unknown>)['reason'] === 'string'
   ) {
-    const reason = ((input as Record<string, unknown>)['reason'] as string).trim();
+    const reason = (
+      (input as Record<string, unknown>)['reason'] as string
+    ).trim();
     if (reason) return reason.slice(0, 1000);
   }
   return 'refund_rejected';
@@ -454,7 +686,10 @@ function parseLimitInput(input: unknown): Record<string, unknown> {
       }
     }
   }
-  if (update['isActive'] !== undefined && typeof update['isActive'] !== 'boolean') {
+  if (
+    update['isActive'] !== undefined &&
+    typeof update['isActive'] !== 'boolean'
+  ) {
     throw new BadRequestException('isActive must be a boolean.');
   }
   return update;
@@ -488,4 +723,21 @@ function toJsonDetails(input: Record<string, unknown>): Prisma.InputJsonObject {
     }
   }
   return result as Prisma.InputJsonObject;
+}
+
+function settlementPaymentOutcome(status: unknown): 'paid' | 'failed' | null {
+  if (status === undefined) {
+    return 'paid';
+  }
+  if (typeof status !== 'string') {
+    return null;
+  }
+  const normalized = status.trim().toLowerCase();
+  if (['completed', 'paid', 'success', 'received'].includes(normalized)) {
+    return 'paid';
+  }
+  if (['failed', 'refused', 'rejected', 'not_received'].includes(normalized)) {
+    return 'failed';
+  }
+  return null;
 }

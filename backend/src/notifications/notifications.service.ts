@@ -144,7 +144,8 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
   ): Promise<void> {
     if (
       payment.status !== PaymentStatus.Completed &&
-      payment.status !== PaymentStatus.Failed
+      payment.status !== PaymentStatus.Failed &&
+      payment.status !== PaymentStatus.Refunded
     ) {
       return;
     }

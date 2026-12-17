@@ -11,5 +11,6 @@ import { PaymentsService } from './payments.service';
   imports: [PrismaModule, BillersModule, NotificationsModule, WalletModule],
   controllers: [PaymentsController, TopUpNetCallbackController],
   providers: [PaymentsService],
+  exports: [PaymentsService],
 })
 export class PaymentsModule {}

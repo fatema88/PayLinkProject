@@ -23,6 +23,7 @@ test('PayLink black-box system flow', { timeout: 180_000 }, async (t) => {
   const agent = await registerAndLogin('Agent', nonce, suffix);
   let payment;
   let refundRequest;
+  let supportTicket;
 
   await step(t, 'catalog and authentication boundaries', async () => {
     const billers = await api('/billers', { token: customer.token });
@@ -40,6 +41,10 @@ test('PayLink black-box system flow', { timeout: 180_000 }, async (t) => {
       expectedStatus: 403,
     });
     await api('/support/payments', {
+      token: customer.token,
+      expectedStatus: 403,
+    });
+    await api('/admin/support/tickets', {
       token: customer.token,
       expectedStatus: 403,
     });
@@ -134,25 +139,22 @@ test('PayLink black-box system flow', { timeout: 180_000 }, async (t) => {
       idempotencyKey,
       fields: customer.fields,
     };
-    payment = await api('/payments', {
-      method: 'POST',
-      token: customer.token,
-      body: requestBody,
-      expectedStatus: 201,
-    });
-    assert.equal(payment.status, 'Completed');
+    const parallelResponses = await Promise.all(
+      Array.from({ length: 100 }, () =>
+        api('/payments', {
+          method: 'POST',
+          token: customer.token,
+          body: requestBody,
+          expectedStatus: 201,
+        }),
+      ),
+    );
+    payment = parallelResponses[0];
+    assert.ok(payment, 'The concurrent payment requests returned no response.');
     assert.ok(Number.isInteger(payment.id));
-
-    const repeatedPayment = await api('/payments', {
-      method: 'POST',
-      token: customer.token,
-      body: requestBody,
-      expectedStatus: 201,
-    });
-    assert.equal(
-      repeatedPayment.id,
-      payment.id,
-      'A repeated idempotency key created a second payment.',
+    assert.ok(
+      parallelResponses.every((result) => result.id === payment.id),
+      'Concurrent requests with the same idempotency key created multiple payments.',
     );
 
     const paymentDetails = await api(`/payments/${payment.id}`, {
@@ -191,6 +193,37 @@ test('PayLink black-box system flow', { timeout: 180_000 }, async (t) => {
     });
     assert.ok(Array.isArray(transactions.items));
 
+    const fraudRejections = [];
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      fraudRejections.push(
+        await api('/payments', {
+          method: 'POST',
+          token: customer.token,
+          body: {
+            ...requestBody,
+            idempotencyKey: `${idempotencyKey}-fraud-${attempt}`,
+          },
+          expectedStatus: 201,
+        }),
+      );
+    }
+    assert.ok(
+      fraudRejections
+        .slice(0, 4)
+        .every(
+          (rejection) =>
+            rejection.status === 'Rejected' &&
+            rejection.rejectionReason === 'Insufficient available funds.',
+        ),
+      'Expected low-balance attempts to be rejected with a clear reason.',
+    );
+    assert.equal(fraudRejections[4]?.status, 'Rejected');
+    assert.match(
+      fraudRejections[4]?.rejectionReason ?? '',
+      /More than 5 payment attempts/,
+      'The sixth attempt should be rejected by the velocity rule.',
+    );
+
     refundRequest = await api(`/payments/${payment.id}/refund-requests`, {
       method: 'POST',
       token: customer.token,
@@ -207,6 +240,46 @@ test('PayLink black-box system flow', { timeout: 180_000 }, async (t) => {
 
   await step(t, 'ownership isolation and notifications', async () => {
     const other = await registerAndLogin('Customer', nonce, suffix + '-other');
+    supportTicket = await api('/support/tickets', {
+      method: 'POST',
+      token: customer.token,
+      body: {
+        subject: `System test ${nonce}`,
+        message: 'Please help with my account.',
+      },
+      expectedStatus: 201,
+    });
+    assert.equal(supportTicket.status, 'Open');
+    assert.equal(supportTicket.messages.length, 1);
+    assert.equal(supportTicket.messages[0].sender.id, customer.account.id);
+    const customerTickets = await api('/support/tickets', {
+      token: customer.token,
+    });
+    assert.ok(customerTickets.some((ticket) => ticket.id === supportTicket.id));
+    const ticketThread = await api(`/support/tickets/${supportTicket.id}`, {
+      token: customer.token,
+    });
+    assert.equal(
+      ticketThread.messages[0].message,
+      'Please help with my account.',
+    );
+    await api('/support/tickets', {
+      method: 'POST',
+      token: agent.token,
+      body: {
+        subject: 'Not allowed',
+        message: 'Agents cannot open customer tickets.',
+      },
+      expectedStatus: 403,
+    });
+    assert.equal(
+      (await api('/support/tickets', { token: other.token })).length,
+      0,
+    );
+    await api(`/support/tickets/${supportTicket.id}`, {
+      token: other.token,
+      expectedStatus: 404,
+    });
     await api(`/payments/${payment.id}`, {
       token: other.token,
       expectedStatus: 404,
@@ -266,6 +339,7 @@ test('PayLink black-box system flow', { timeout: 180_000 }, async (t) => {
         body: {
           providerName: 'ElectroCo',
           fileName: `system-test-${nonce}.json`,
+          settlementDate: cairoDateString(),
           rows: [
             {
               billerReference: payment.billerReference,
@@ -306,6 +380,33 @@ test('PayLink black-box system flow', { timeout: 180_000 }, async (t) => {
   }
 
   if (admin) {
+    await step(t, 'admin support inbox and replies', async () => {
+      const tickets = await api('/admin/support/tickets', {
+        token: admin.token,
+      });
+      assert.ok(tickets.some((ticket) => ticket.id === supportTicket.id));
+      const adminThread = await api(
+        `/admin/support/tickets/${supportTicket.id}`,
+        { token: admin.token },
+      );
+      assert.equal(adminThread.messages.length, 1);
+      await api(`/admin/support/tickets/${supportTicket.id}/messages`, {
+        method: 'POST',
+        token: admin.token,
+        body: { message: 'We received your request.' },
+        expectedStatus: 201,
+      });
+      const customerThread = await api(`/support/tickets/${supportTicket.id}`, {
+        token: customer.token,
+      });
+      assert.equal(customerThread.status, 'Answered');
+      assert.equal(customerThread.messages.length, 2);
+      assert.equal(
+        customerThread.messages[1].message,
+        'We received your request.',
+      );
+    });
+
     await step(t, 'admin operational read APIs', async () => {
       const limits = await api('/admin/limits', { token: admin.token });
       assert.ok(Array.isArray(limits));
@@ -335,6 +436,21 @@ test('PayLink black-box system flow', { timeout: 180_000 }, async (t) => {
 async function step(t, name, run) {
   await run();
   t.diagnostic(`PASS ${name}`);
+}
+
+function cairoDateString(date = new Date()) {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Africa/Cairo',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    })
+      .formatToParts(date)
+      .filter((part) => part.type !== 'literal')
+      .map((part) => [part.type, part.value]),
+  );
+  return `${parts.year}-${parts.month}-${parts.day}`;
 }
 
 async function registerAndLogin(accountType, nonce, suffix) {
