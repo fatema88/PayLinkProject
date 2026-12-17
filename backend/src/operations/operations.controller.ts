@@ -65,6 +65,11 @@ export class OperationsController {
     return this.operations.approveRefund(actor, requestId);
   }
 
+  @Get('support/refund-requests')
+  listPendingRefundRequests(@CurrentUser() actor: AuthenticatedAccount) {
+    return this.operations.listPendingRefundRequests(actor);
+  }
+
   @Post('support/refund-requests/:requestId/reject')
   rejectRefund(
     @CurrentUser() actor: AuthenticatedAccount,

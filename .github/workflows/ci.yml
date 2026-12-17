@@ -78,6 +78,8 @@ jobs:
       - name: Create development-only Compose secrets
         run: |
           printf '%s\n' \
+            'POSTGRES_PASSWORD=ci-only-postgres-password' \
+            'ELECTROCO_SIGNING_SECRET=ci-only-electroco-signing-secret' \
             'JWT_SECRET=ci-only-jwt-secret-with-at-least-32-bytes' \
             'BILL_INQUIRY_FINGERPRINT_SECRET=ci-only-fingerprint-secret-with-at-least-32-bytes' \
             'TOPUPNET_CALLBACK_SECRET=ci-only-topupnet-callback-secret-with-32-bytes' \

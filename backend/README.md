@@ -29,8 +29,9 @@
 
 The Prisma schema is in `prisma/schema.prisma`; migrations are in
 `prisma/migrations/`. The repository's Docker Compose file starts PostgreSQL
-locally on port 5432 with the development credentials `paylink` / `paylink_dev`.
-Change these credentials before using a non-development environment.
+locally on port 5432. Set `POSTGRES_PASSWORD` in the root `.env` before first
+startup; do not commit database credentials. Changing this value for an
+existing PostgreSQL volume also requires rotating the database role password.
 
 From the repository root, start the database:
 
@@ -60,6 +61,59 @@ containing at least 32 UTF-8 bytes. Configure it in your local `backend/.env`
 or repository-root `.env` when running through Docker Compose. Keep it separate
 from `JWT_SECRET` and all biller signing secrets. Use a securely generated local
 value or a deployment secret store, and never commit the actual secret value.
+
+## Provisioning the local Admin account
+
+Admin accounts are stored in PostgreSQL. Public registration only permits
+Customer and Agent accounts; it cannot create or promote an Admin. Prisma
+migrations do not create Admin accounts automatically.
+
+For Docker Compose, copy the root `.env.example` to `.env`. Fill its required
+application secrets with generated values. Set `PAYLINK_ADMIN_EMAIL`,
+`PAYLINK_ADMIN_NAME`, and `PAYLINK_ADMIN_PHONE`, and provide
+`PAYLINK_ADMIN_PASSWORD` from the team's password manager through a secure
+out-of-band channel. Do not commit `.env` or paste credentials into source code,
+shell commands, or logs. Use the same credentials for each teammate's local
+database if they need the same Admin login.
+
+Start the services and apply the checked-in migrations:
+
+```powershell
+docker compose up -d --build
+```
+
+Run the explicit, one-shot Admin provisioning command:
+
+```powershell
+docker compose run --build --rm admin-seed
+```
+
+The `admin-seed` Compose profile is not started by normal `docker compose up`.
+Provisioning uses the existing Nest `PasswordHasher`. It creates an Admin only
+when the configured email is absent. If an active Admin already exists, it
+verifies the configured password against its existing hash and reports that no
+changes were made. A password mismatch, a non-Admin or inactive account using
+the configured email, or a phone-number conflict stops provisioning without
+changing existing records. Re-running the command is safe; it never resets or
+overwrites an existing Admin password.
+
+For a database started separately, set the same `PAYLINK_ADMIN_*` variables in
+the backend process environment and run these commands from `backend` after
+configuring `backend/.env` and applying migrations:
+
+```powershell
+npm ci
+npm run build
+npm run db:seed
+```
+
+The seed command is explicit and is not run by application startup or by
+`prisma migrate deploy`. Teammates have separate local Docker volumes, so each
+teammate runs the one-shot command against their own local PostgreSQL database.
+This provisions matching local credentials; it does not create a shared
+database. For shared production data, configure all clients to use the
+authorized shared PostgreSQL deployment and provision its Admin account through
+the approved deployment process.
 
 ## Authentication API
 
@@ -93,17 +147,25 @@ connect real SMS and push providers by replacing that sender before production.
 ## Admin, Support, and Reconciliation API
 
 The operations endpoints use JWT bearer authentication and enforce role
-checks in the service layer. Customer ticket routes are customer-only; the inbox
-and admin operations require an `Admin` account, while staff operations allow
-`Support` or `Admin`:
+checks in the service layer. Customer ticket routes are customer-only; Admin
+operations require an `Admin` account, while support operations and the staff
+ticket inbox allow `Support` or `Admin`.
+
+- `POST /admin/support-accounts` creates an active Support account. It requires
+  an Admin bearer token and `name`, `email`, `phone`, and a temporary
+  `password` of 12 to 128 characters. The password is hashed with the existing
+  `PasswordHasher`; the account and its audit record are written in one
+  transaction. The password is never returned or logged. Public registration
+  remains limited to Customer and Agent accounts.
 
 - Customers can `POST /support/tickets` with `{"subject":"...","message":"..."}`
   and list or reply to their own tickets with `GET /support/tickets`,
   `GET /support/tickets/:ticketId`, and
   `POST /support/tickets/:ticketId/messages`.
-- Admins can read the support inbox with `GET /admin/support/tickets`, open a
-  conversation with `GET /admin/support/tickets/:ticketId`, and reply with
-  `POST /admin/support/tickets/:ticketId/messages`. Admin replies are recorded
+- Support staff and Admins can read the support inbox with
+  `GET /admin/support/tickets`, open a conversation with
+  `GET /admin/support/tickets/:ticketId`, and reply with
+  `POST /admin/support/tickets/:ticketId/messages`. Staff replies are recorded
   in the audit log; inboxes refresh while open.
 - `PATCH /admin/customers/:customerId/verification` promotes a customer to
   `Verified`.
@@ -113,6 +175,8 @@ and admin operations require an `Admin` account, while staff operations allow
 - `GET /support/payments/:paymentId` returns payment details for support staff.
 - `POST /support/refund-requests/:requestId/approve` approves a pending refund.
 - `POST /support/refund-requests/:requestId/reject` rejects a pending refund.
+- `GET /support/refund-requests` lists up to 100 pending refund requests for
+  review.
 - `GET /admin/limits` lists payment limits.
 - `PATCH /admin/limits/:limitId` updates `dailyLimit`, `minPayment`,
   `maxPayment`, or `isActive`.
@@ -131,6 +195,12 @@ stored in `payment_limit` and seeded with the basic 5,000 EGP and verified
 services and controller/service separation (layered architecture), role
 guards in use cases, DTO parsing, and transactions for settlement/report/audit
 writes.
+
+The Admin dashboard includes Support account creation. Support accounts get a
+separate staff workspace with customer tickets, payment lookup and account
+status management, pending refund review, and reconciliation discrepancy
+review. Support can only block or reactivate customer accounts. Send each
+temporary password to its user through a separate secure channel.
 
 ## Wallet API
 

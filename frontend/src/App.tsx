@@ -43,6 +43,7 @@ import AgentDashboard from "./components/AgentDashboard";
 import BillPaymentDialog, { formatMoney } from "./components/BillPaymentDialog";
 import TopUpDialog from "./components/TopUpDialog";
 import SupportCenter from "./components/SupportCenter";
+import SupportDashboard from "./components/SupportDashboard";
 
 type Tab = "overview" | "bills" | "activity" | "notifications" | "support";
 
@@ -271,19 +272,7 @@ export default function App() {
 
   if (account.accountType === "Support") {
     return (
-      <main className="loading-screen load-error-screen">
-        <span className="modal-symbol">
-          <CircleHelp size={21} />
-        </span>
-        <h1>Support workspace</h1>
-        <p>
-          This web app currently provides customer, agent, and admin workspaces.
-          Sign out to use another account.
-        </p>
-        <button className="button button-quiet" onClick={signOut} type="button">
-          Sign out
-        </button>
-      </main>
+      <SupportDashboard account={account} onSignOut={signOut} token={token} />
     );
   }
 

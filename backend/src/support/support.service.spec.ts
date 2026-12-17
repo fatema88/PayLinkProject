@@ -24,6 +24,7 @@ describe('SupportService', () => {
     wallet: null,
   };
   const admin = { ...customer, id: 1, accountType: AccountType.Admin };
+  const support = { ...customer, id: 2, accountType: AccountType.Support };
   const otherCustomer = { ...customer, id: 22 };
 
   let prisma: any;
@@ -100,9 +101,10 @@ describe('SupportService', () => {
     );
   });
 
-  it('allows admins, but not customers, to list all tickets', async () => {
+  it('allows Support and admins, but not customers, to list all tickets', async () => {
     prisma.supportTicket.findMany.mockResolvedValue([]);
     await expect(service.listAdminTickets(admin)).resolves.toEqual([]);
+    await expect(service.listAdminTickets(support)).resolves.toEqual([]);
     expect(() => service.listAdminTickets(customer)).toThrow(
       ForbiddenException,
     );
@@ -146,5 +148,25 @@ describe('SupportService', () => {
     expect(() =>
       service.replyAsAdmin(otherCustomer, 4, { message: 'Not allowed.' }),
     ).toThrow(ForbiddenException);
+  });
+
+  it('audits a Support agent reply to a customer ticket', async () => {
+    prisma.supportTicket.findFirst.mockResolvedValue({ id: 4 });
+    prisma.supportTicket.update.mockResolvedValue({ id: 4 });
+    prisma.supportMessage.create.mockResolvedValue({ id: 10 });
+
+    await service.replyAsAdmin(support, 4, {
+      message: 'We are investigating this payment.',
+    });
+
+    expect(prisma.auditRecord.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          actorAccountId: support.id,
+          action: 'SUPPORT_TICKET_REPLIED',
+          entityId: 4,
+        }),
+      }),
+    );
   });
 });

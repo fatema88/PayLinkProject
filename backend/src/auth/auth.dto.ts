@@ -18,6 +18,35 @@ export interface LoginInput {
   password: string;
 }
 
+export interface SupportAccountInput {
+  name: string;
+  email: string;
+  phone: string;
+  password: string;
+}
+
+export function parseSupportAccountInput(
+  input: unknown,
+): SupportAccountInput {
+  const body = asRecord(input);
+  const name = readString(body, 'name').normalize('NFC').trim();
+  const email = normalizeEmail(readString(body, 'email'));
+  const phone = normalizePhone(readString(body, 'phone'));
+  const password = readString(body, 'password');
+
+  if (name.length === 0 || name.length > 120) {
+    throw new BadRequestException('name must be between 1 and 120 characters.');
+  }
+  validateEmail(email);
+  if (password.length < 12 || password.length > 128) {
+    throw new BadRequestException(
+      'password must be between 12 and 128 characters.',
+    );
+  }
+
+  return { name, email, phone, password };
+}
+
 export function parseRegisterAccountInput(
   input: unknown,
 ): RegisterAccountInput {

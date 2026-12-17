@@ -5,11 +5,13 @@ import { apiRequest, getErrorMessage, type SupportTicket } from "../api";
 interface AdminSupportInboxProps {
   accountId: number;
   token: string;
+  refreshKey?: number;
 }
 
 export default function AdminSupportInbox({
   accountId,
   token,
+  refreshKey: parentRefreshKey = 0,
 }: AdminSupportInboxProps) {
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [selectedTicketId, setSelectedTicketId] = useState<number | null>(null);
@@ -49,7 +51,7 @@ export default function AdminSupportInbox({
       active = false;
       window.clearInterval(interval);
     };
-  }, [token, refreshKey]);
+  }, [token, refreshKey, parentRefreshKey]);
 
   useEffect(() => {
     if (selectedTicketId === null) {
@@ -76,7 +78,7 @@ export default function AdminSupportInbox({
       active = false;
       window.clearInterval(interval);
     };
-  }, [selectedTicketId, token, refreshKey]);
+  }, [selectedTicketId, token, refreshKey, parentRefreshKey]);
 
   async function sendReply(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

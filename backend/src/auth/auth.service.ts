@@ -1,5 +1,6 @@
 import {
   ConflictException,
+  ForbiddenException,
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -14,8 +15,12 @@ import { PrismaService } from '../prisma/prisma.service';
 import {
   parseLoginInput,
   parseRegisterAccountInput,
+  parseSupportAccountInput,
 } from './auth.dto';
-import type { AuthenticatedAccount, LoginResponse } from './auth.types';
+import type {
+  AuthenticatedAccount,
+  LoginResponse,
+} from './auth.types';
 
 const ACCOUNT_SELECT = {
   id: true,
@@ -81,6 +86,53 @@ export class AuthService {
         );
       }
 
+      throw error;
+    }
+  }
+
+  async createSupportAccount(
+    actor: AuthenticatedAccount,
+    input: unknown,
+  ): Promise<AuthenticatedAccount> {
+    if (actor.accountType !== AccountType.Admin) {
+      throw new ForbiddenException('Only admins can create Support accounts.');
+    }
+
+    const accountInput = parseSupportAccountInput(input);
+    const passwordHash = await this.passwordHasher.hash(accountInput.password);
+
+    try {
+      return await this.prisma.$transaction(async (transaction) => {
+        const account = await transaction.account.create({
+          data: {
+            name: accountInput.name,
+            email: accountInput.email,
+            phone: accountInput.phone,
+            passwordHash,
+            accountType: AccountType.Support,
+            verificationLevel: VerificationLevel.Basic,
+            status: AccountStatus.Active,
+          },
+          select: ACCOUNT_SELECT,
+        });
+        await transaction.auditRecord.create({
+          data: {
+            actorAccountId: actor.id,
+            action: 'SUPPORT_ACCOUNT_CREATED',
+            entityType: 'Account',
+            entityId: account.id,
+            reason: 'support_account_created',
+            details: { email: account.email },
+          },
+        });
+        return account;
+      });
+    } catch (error) {
+      if (isUniqueConstraintError(error)) {
+        throw new ConflictException(
+          'An account with this email or phone already exists.',
+        );
+      }
       throw error;
     }
   }

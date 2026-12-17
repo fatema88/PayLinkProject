@@ -11,15 +11,23 @@ import { AuthService } from './auth.service';
 
 type AsyncMock<T> = jest.Mock<(...args: unknown[]) => Promise<T>>;
 type SyncMock<T> = jest.Mock<(...args: unknown[]) => T>;
+type TransactionMock = {
+  account: { create: AsyncMock<unknown> };
+  auditRecord: { create: AsyncMock<unknown> };
+};
 
 describe('AuthService', () => {
   let service: AuthService;
+  let transaction: TransactionMock;
   let prisma: {
     account: {
       create: AsyncMock<unknown>;
       findUnique: AsyncMock<unknown>;
       update: AsyncMock<unknown>;
     };
+    $transaction: (
+      callback: (transaction: TransactionMock) => Promise<unknown>,
+    ) => Promise<unknown>;
   };
   let passwordHasher: {
     hash: AsyncMock<string>;
@@ -43,12 +51,21 @@ describe('AuthService', () => {
   };
 
   beforeEach(async () => {
+    transaction = {
+      account: {
+        create: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
+      },
+      auditRecord: {
+        create: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
+      },
+    };
     prisma = {
       account: {
         create: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
         findUnique: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
         update: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
       },
+      $transaction: async (callback) => callback(transaction),
     };
     passwordHasher = {
       hash: jest
@@ -148,6 +165,71 @@ describe('AuthService', () => {
     ).rejects.toThrow('accountType must be Agent or Customer.');
 
     expect(prisma.account.create).not.toHaveBeenCalled();
+  });
+
+  it('allows only an Admin to create a hashed Support account and audits it', async () => {
+    const admin = {
+      ...account,
+      accountType: AccountType.Admin,
+      wallet: null,
+    };
+    const createdSupport = {
+      ...account,
+      id: 8,
+      name: 'Support Agent',
+      email: 'support@example.com',
+      phone: '+201012345679',
+      accountType: AccountType.Support,
+      wallet: null,
+    };
+    transaction.account.create.mockResolvedValue(createdSupport);
+    transaction.auditRecord.create.mockResolvedValue({ id: 1 });
+
+    await expect(
+      service.createSupportAccount(admin, {
+        name: ' Support Agent ',
+        email: 'SUPPORT@example.com',
+        phone: '+20 10-1234-5679',
+        password: 'a-temporary-password',
+      }),
+    ).resolves.toEqual(createdSupport);
+
+    expect(passwordHasher.hash).toHaveBeenCalledWith('a-temporary-password');
+    expect(transaction.account.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          email: 'support@example.com',
+          phone: '+201012345679',
+          passwordHash: 'stored-hash',
+          accountType: AccountType.Support,
+          status: AccountStatus.Active,
+        }),
+      }),
+    );
+    expect(transaction.auditRecord.create).toHaveBeenCalledWith({
+      data: {
+        actorAccountId: admin.id,
+        action: 'SUPPORT_ACCOUNT_CREATED',
+        entityType: 'Account',
+        entityId: createdSupport.id,
+        reason: 'support_account_created',
+        details: { email: createdSupport.email },
+      },
+    });
+  });
+
+  it('rejects non-Admin creation of Support accounts before hashing', async () => {
+    await expect(
+      service.createSupportAccount(account, {
+        name: 'Support Agent',
+        email: 'support@example.com',
+        phone: '+201012345679',
+        password: 'a-temporary-password',
+      }),
+    ).rejects.toThrow('Only admins can create Support accounts.');
+
+    expect(passwordHasher.hash).not.toHaveBeenCalled();
+    expect(transaction.account.create).not.toHaveBeenCalled();
   });
 
   it('returns a conflict when an email or phone is already registered', async () => {

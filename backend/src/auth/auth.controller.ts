@@ -64,4 +64,32 @@ export class AuthController {
   me(@CurrentUser() account: AuthenticatedAccount): AuthenticatedAccount {
     return account;
   }
+
+}
+
+@ApiTags('admin')
+@Controller('admin')
+export class AdminSupportAccountsController {
+  constructor(private readonly authService: AuthService) {}
+
+  @Post('support-accounts')
+  @ApiBearerAuth('JWT-auth')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['name', 'email', 'phone', 'password'],
+      properties: {
+        name: { type: 'string', minLength: 1, maxLength: 120 },
+        email: { type: 'string', format: 'email' },
+        phone: { type: 'string', example: '+201012345678' },
+        password: { type: 'string', minLength: 12, maxLength: 128 },
+      },
+    },
+  })
+  createSupportAccount(
+    @CurrentUser() actor: AuthenticatedAccount,
+    @Body() body: unknown,
+  ): Promise<AuthenticatedAccount> {
+    return this.authService.createSupportAccount(actor, body);
+  }
 }

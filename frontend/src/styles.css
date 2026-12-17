@@ -4409,3 +4409,106 @@ body {
     max-width: 96%;
   }
 }
+
+.support-team-panel {
+  max-width: 760px;
+}
+
+.support-team-form {
+  max-width: 560px;
+}
+
+.support-search-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 13px;
+  margin-bottom: 16px;
+}
+
+.support-operations-layout {
+  margin-top: 16px;
+}
+
+.support-detail-content {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+}
+
+.support-detail-actions,
+.support-refund-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.support-refund-card {
+  display: grid;
+  gap: 4px;
+}
+
+.support-refund-heading {
+  margin: 0 0 8px;
+}
+
+.support-refund-heading strong {
+  color: #eae3f5;
+  font-size: 11px;
+}
+
+.support-refund-heading p {
+  margin: 5px 0 0;
+  color: #8e859b;
+  font-size: 9px;
+}
+
+.support-history,
+.support-difference-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.support-history h3,
+.support-history-title {
+  margin: 0;
+  color: #cfc5dc;
+  font-size: 10px;
+}
+
+.support-history p,
+.support-difference-row p {
+  margin: 0;
+  color: #a79db4;
+  font-size: 9px;
+}
+
+.support-difference-row {
+  padding: 8px 10px;
+  border: 1px solid #342b41;
+  border-radius: 10px;
+  background: #100d16;
+}
+
+.support-difference-row .staff-summary-line {
+  padding: 7px 0;
+}
+
+.support-report-detail {
+  min-width: 0;
+}
+
+@media (max-width: 650px) {
+  .support-search-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .support-detail-actions,
+  .support-refund-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}

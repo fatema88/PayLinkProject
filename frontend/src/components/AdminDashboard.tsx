@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import {
   ArrowDownRight,
   ArrowRight,
@@ -14,6 +14,7 @@ import {
   RotateCw,
   ShieldCheck,
   SlidersHorizontal,
+  UserRoundPlus,
   WalletCards,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -33,7 +34,8 @@ type AdminView =
   | "audit"
   | "notifications"
   | "reconciliation"
-  | "support";
+  | "support"
+  | "support-team";
 
 const navigation: StaffNavItem[] = [
   { id: "overview", label: "Overview", icon: Gauge },
@@ -42,6 +44,7 @@ const navigation: StaffNavItem[] = [
   { id: "notifications", label: "Delivery issues", icon: BellRing },
   { id: "reconciliation", label: "Reconciliation", icon: GitCompareArrows },
   { id: "support", label: "Support inbox", icon: MessageSquareText },
+  { id: "support-team", label: "Support team", icon: UserRoundPlus },
 ];
 
 interface DailySummary {
@@ -317,6 +320,9 @@ function AdminViewContent({
 }) {
   if (activeView === "support") {
     return <AdminSupportInbox accountId={accountId} token={token} />;
+  }
+  if (activeView === "support-team") {
+    return <SupportTeamView token={token} />;
   }
   if (activeView === "limits") {
     return (
@@ -776,5 +782,123 @@ function EmptyMessage({ message }: { message: string }) {
       <Clock3 size={22} />
       <span>{message}</span>
     </div>
+  );
+}
+
+function SupportTeamView({ token }: { token: string }) {
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [phone, setPhone] = useState("");
+  const [password, setPassword] = useState("");
+  const [isCreating, setIsCreating] = useState(false);
+  const [error, setError] = useState("");
+  const [createdEmail, setCreatedEmail] = useState("");
+
+  async function createSupportAccount(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setIsCreating(true);
+    setError("");
+    setCreatedEmail("");
+    try {
+      const created = await apiRequest<Account>("/admin/support-accounts", {
+        method: "POST",
+        token,
+        body: { name, email, phone, password },
+      });
+      setName("");
+      setEmail("");
+      setPhone("");
+      setPassword("");
+      setCreatedEmail(created.email);
+    } catch (requestError) {
+      setError(getErrorMessage(requestError));
+    } finally {
+      setIsCreating(false);
+    }
+  }
+
+  return (
+    <section className="staff-panel support-team-panel">
+      <PanelHeading
+        icon={UserRoundPlus}
+        title="Create a Support account"
+        subtitle="Only Admins can create staff accounts. Each action is recorded in the audit log."
+        tone="purple"
+      />
+      {error && (
+        <div className="staff-alert staff-alert-error" role="alert">
+          <CircleAlert size={17} /> {error}
+        </div>
+      )}
+      {createdEmail && (
+        <div className="staff-alert staff-alert-success" role="status">
+          <Check size={17} /> Support account {createdEmail} is ready. Share its
+          temporary password with the user through a separate secure channel.
+        </div>
+      )}
+      <form className="staff-form support-team-form" onSubmit={createSupportAccount}>
+        <label className="staff-field">
+          <span>Full name</span>
+          <input
+            autoComplete="name"
+            maxLength={120}
+            onChange={(event) => setName(event.target.value)}
+            required
+            value={name}
+          />
+        </label>
+        <label className="staff-field">
+          <span>Email</span>
+          <input
+            autoComplete="email"
+            maxLength={254}
+            onChange={(event) => setEmail(event.target.value)}
+            required
+            type="email"
+            value={email}
+          />
+        </label>
+        <label className="staff-field">
+          <span>Phone</span>
+          <input
+            autoComplete="tel"
+            maxLength={20}
+            onChange={(event) => setPhone(event.target.value)}
+            placeholder="+201012345678"
+            required
+            type="tel"
+            value={phone}
+          />
+        </label>
+        <label className="staff-field">
+          <span>Temporary password</span>
+          <input
+            autoComplete="new-password"
+            maxLength={128}
+            minLength={12}
+            onChange={(event) => setPassword(event.target.value)}
+            required
+            type="password"
+            value={password}
+          />
+        </label>
+        <p className="staff-form-footnote">
+          Use at least 12 characters. The password is hashed using the existing
+          password hasher and is never returned or written to the audit log.
+        </p>
+        <button
+          className="button staff-primary-button"
+          disabled={isCreating}
+          type="submit"
+        >
+          {isCreating ? (
+            <LoaderCircle className="spin" size={16} />
+          ) : (
+            <UserRoundPlus size={16} />
+          )}
+          Create Support account
+        </button>
+      </form>
+    </section>
   );
 }

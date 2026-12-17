@@ -94,10 +94,59 @@ describe('OperationsService', () => {
     service = new OperationsService(prisma, payments as never);
   });
 
+  it('does not allow Support to change a staff account status', async () => {
+    prisma.account.findUnique.mockResolvedValue({
+      id: 12,
+      status: AccountStatus.Active,
+      accountType: AccountType.Admin,
+    });
+
+    await expect(
+      service.setAccountStatus(support, 12, { status: 'Blocked' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(prisma.account.update).not.toHaveBeenCalled();
+  });
+
+  it('lists only pending refund requests for Support', async () => {
+    prisma.refundRequest.findMany.mockResolvedValue([{ id: 70, status: 'Pending' }]);
+
+    await expect(service.listPendingRefundRequests(support)).resolves.toEqual([
+      { id: 70, status: 'Pending' },
+    ]);
+    expect(prisma.refundRequest.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { status: { in: ['Pending', 'PendingReview'] } },
+        take: 100,
+      }),
+    );
+  });
+
   it('rejects operations actors outside Admin or Support', async () => {
     const customer = { ...admin, accountType: AccountType.Customer };
     await expect(service.verifyCustomer(customer, 10)).rejects.toBeInstanceOf(
       ForbiddenException,
+    );
+  });
+
+  it('does not expose settlement file contents through reports', async () => {
+    prisma.reconciliationReport.findMany.mockResolvedValue([]);
+
+    await service.listReports(support);
+
+    expect(prisma.reconciliationReport.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({
+          settlement: {
+            select: {
+              id: true,
+              providerName: true,
+              fileName: true,
+              settlementDate: true,
+              status: true,
+            },
+          },
+        }),
+      }),
     );
   });
 
@@ -124,6 +173,7 @@ describe('OperationsService', () => {
     prisma.account.findUnique.mockResolvedValue({
       id: 11,
       status: AccountStatus.Active,
+      accountType: AccountType.Customer,
     });
     prisma.account.update.mockResolvedValue({
       id: 11,
@@ -146,6 +196,26 @@ describe('OperationsService', () => {
     await expect(service.searchPayments(support, 'REF')).resolves.toEqual([
       { id: 51, billerReference: 'REF-51' },
     ]);
+    expect(prisma.payment.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({
+          wallet: {
+            select: {
+              account: {
+                select: {
+                  id: true,
+                  name: true,
+                  email: true,
+                  phone: true,
+                  accountType: true,
+                  status: true,
+                },
+              },
+            },
+          },
+        }),
+      }),
+    );
   });
 
   it('gets a payment detail for support', async () => {
