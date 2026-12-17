@@ -23,6 +23,7 @@ test('PayLink black-box system flow', { timeout: 180_000 }, async (t) => {
   const agent = await registerAndLogin('Agent', nonce, suffix);
   let payment;
   let refundRequest;
+  let supportTicket;
 
   await step(t, 'catalog and authentication boundaries', async () => {
     const billers = await api('/billers', { token: customer.token });
@@ -40,6 +41,10 @@ test('PayLink black-box system flow', { timeout: 180_000 }, async (t) => {
       expectedStatus: 403,
     });
     await api('/support/payments', {
+      token: customer.token,
+      expectedStatus: 403,
+    });
+    await api('/admin/support/tickets', {
       token: customer.token,
       expectedStatus: 403,
     });
@@ -235,6 +240,46 @@ test('PayLink black-box system flow', { timeout: 180_000 }, async (t) => {
 
   await step(t, 'ownership isolation and notifications', async () => {
     const other = await registerAndLogin('Customer', nonce, suffix + '-other');
+    supportTicket = await api('/support/tickets', {
+      method: 'POST',
+      token: customer.token,
+      body: {
+        subject: `System test ${nonce}`,
+        message: 'Please help with my account.',
+      },
+      expectedStatus: 201,
+    });
+    assert.equal(supportTicket.status, 'Open');
+    assert.equal(supportTicket.messages.length, 1);
+    assert.equal(supportTicket.messages[0].sender.id, customer.account.id);
+    const customerTickets = await api('/support/tickets', {
+      token: customer.token,
+    });
+    assert.ok(customerTickets.some((ticket) => ticket.id === supportTicket.id));
+    const ticketThread = await api(`/support/tickets/${supportTicket.id}`, {
+      token: customer.token,
+    });
+    assert.equal(
+      ticketThread.messages[0].message,
+      'Please help with my account.',
+    );
+    await api('/support/tickets', {
+      method: 'POST',
+      token: agent.token,
+      body: {
+        subject: 'Not allowed',
+        message: 'Agents cannot open customer tickets.',
+      },
+      expectedStatus: 403,
+    });
+    assert.equal(
+      (await api('/support/tickets', { token: other.token })).length,
+      0,
+    );
+    await api(`/support/tickets/${supportTicket.id}`, {
+      token: other.token,
+      expectedStatus: 404,
+    });
     await api(`/payments/${payment.id}`, {
       token: other.token,
       expectedStatus: 404,
@@ -335,6 +380,33 @@ test('PayLink black-box system flow', { timeout: 180_000 }, async (t) => {
   }
 
   if (admin) {
+    await step(t, 'admin support inbox and replies', async () => {
+      const tickets = await api('/admin/support/tickets', {
+        token: admin.token,
+      });
+      assert.ok(tickets.some((ticket) => ticket.id === supportTicket.id));
+      const adminThread = await api(
+        `/admin/support/tickets/${supportTicket.id}`,
+        { token: admin.token },
+      );
+      assert.equal(adminThread.messages.length, 1);
+      await api(`/admin/support/tickets/${supportTicket.id}/messages`, {
+        method: 'POST',
+        token: admin.token,
+        body: { message: 'We received your request.' },
+        expectedStatus: 201,
+      });
+      const customerThread = await api(`/support/tickets/${supportTicket.id}`, {
+        token: customer.token,
+      });
+      assert.equal(customerThread.status, 'Answered');
+      assert.equal(customerThread.messages.length, 2);
+      assert.equal(
+        customerThread.messages[1].message,
+        'We received your request.',
+      );
+    });
+
     await step(t, 'admin operational read APIs', async () => {
       const limits = await api('/admin/limits', { token: admin.token });
       assert.ok(Array.isArray(limits));

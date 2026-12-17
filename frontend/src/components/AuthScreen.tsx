@@ -12,6 +12,9 @@ export default function AuthScreen({ onAuthenticated }: AuthScreenProps) {
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [accountType, setAccountType] = useState<"Customer" | "Agent">(
+    "Customer",
+  );
   const [error, setError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -24,7 +27,7 @@ export default function AuthScreen({ onAuthenticated }: AuthScreenProps) {
       if (isRegistering) {
         await apiRequest("/auth/register", {
           method: "POST",
-          body: { name, email, phone, password, accountType: "Customer" },
+          body: { name, email, phone, password, accountType },
         });
       }
 
@@ -83,6 +86,13 @@ export default function AuthScreen({ onAuthenticated }: AuthScreenProps) {
               <span />
             </span>
           </div>
+          <div className="showcase-mascot mascot-stage">
+            <img
+              className="mascot-illustration mascot-float"
+              src="/mascots/welcome-identity.png"
+              alt=""
+            />
+          </div>
         </div>
 
         <div className="showcase-footnote">
@@ -140,6 +150,22 @@ export default function AuthScreen({ onAuthenticated }: AuthScreenProps) {
                 </label>
               </>
             )}
+            {isRegistering && (
+              <label className="form-field">
+                <span>Account type</span>
+                <select
+                  onChange={(event) =>
+                    setAccountType(
+                      event.target.value === "Agent" ? "Agent" : "Customer",
+                    )
+                  }
+                  value={accountType}
+                >
+                  <option value="Customer">Customer</option>
+                  <option value="Agent">Agent</option>
+                </select>
+              </label>
+            )}
             <label className="form-field">
               <span>Email address</span>
               <input
@@ -193,8 +219,8 @@ export default function AuthScreen({ onAuthenticated }: AuthScreenProps) {
             </button>
           </p>
           <p className="auth-security">
-            <LockKeyhole size={13} /> Your account is protected with secure
-            sign-in.
+            <img src="/mascots/security-shield.png" alt="" aria-hidden="true" />
+            <span>Your account is protected with secure sign-in.</span>
           </p>
         </div>
       </section>

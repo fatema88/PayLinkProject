@@ -24,6 +24,11 @@ enum AccountStatus {
   Blocked
 }
 
+enum SupportTicketStatus {
+  Open
+  Answered
+}
+
 enum PaymentStatus {
   Initiated
   FundsHeld
@@ -104,6 +109,8 @@ model Account {
   customerInquiries  BillInquiry[]    @relation("BillInquiryCustomer")
   requestedInquiries BillInquiry[]    @relation("BillInquiryRequester")
   paymentIdempotencies PaymentIdempotency[]
+  supportTickets    SupportTicket[]   @relation("SupportTicketCustomer")
+  supportMessages   SupportMessage[]  @relation("SupportMessageSender")
 
   @@map("account")
 }
@@ -387,6 +394,34 @@ model AuditRecord {
   @@index([actorAccountId, createdAt])
   @@index([entityType, entityId])
   @@map("audit_record")
+}
+
+model SupportTicket {
+  id                Int                 @id @default(autoincrement()) @map("ticket_id")
+  customerAccountId Int                 @map("customer_account_id")
+  subject           String              @db.VarChar(160)
+  status            SupportTicketStatus @default(Open)
+  createdAt         DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
+  customer          Account             @relation("SupportTicketCustomer", fields: [customerAccountId], references: [id])
+  messages          SupportMessage[]
+
+  @@index([customerAccountId, updatedAt])
+  @@index([status, updatedAt])
+  @@map("support_ticket")
+}
+
+model SupportMessage {
+  id              Int           @id @default(autoincrement()) @map("message_id")
+  ticketId        Int           @map("ticket_id")
+  senderAccountId Int           @map("sender_account_id")
+  message         String        @db.Text
+  createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  ticket          SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  sender          Account       @relation("SupportMessageSender", fields: [senderAccountId], references: [id])
+
+  @@index([ticketId, createdAt])
+  @@map("support_message")
 }
 
 model PaymentLimit {

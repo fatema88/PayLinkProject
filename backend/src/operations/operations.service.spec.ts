@@ -465,6 +465,20 @@ describe('OperationsService', () => {
       page: 1,
       limit: 20,
     });
+    expect(prisma.auditRecord.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        include: {
+          actor: {
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              accountType: true,
+            },
+          },
+        },
+      }),
+    );
 
     prisma.payment.aggregate.mockResolvedValue({
       _sum: {

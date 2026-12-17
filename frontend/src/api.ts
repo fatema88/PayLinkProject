@@ -81,6 +81,31 @@ export interface Notification {
   createdAt: string;
 }
 
+export interface SupportMessage {
+  id: number;
+  message: string;
+  createdAt: string;
+  sender: {
+    id: number;
+    name: string;
+    accountType: string;
+  };
+}
+
+export interface SupportTicket {
+  id: number;
+  subject: string;
+  status: "Open" | "Answered";
+  createdAt: string;
+  updatedAt: string;
+  customer?: {
+    id: number;
+    name: string;
+    email: string;
+  };
+  messages: SupportMessage[];
+}
+
 export interface BillInquiry {
   found: boolean;
   inquiryId: number;

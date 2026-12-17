@@ -84,6 +84,12 @@ export default function TopUpDialog({
 
         {topUp ? (
           <div className="payment-result result-success">
+            <img
+              className="mascot-illustration mascot-float result-mascot"
+              src="/mascots/savings.png"
+              alt=""
+              aria-hidden="true"
+            />
             <span className="result-icon">
               <Check size={24} />
             </span>

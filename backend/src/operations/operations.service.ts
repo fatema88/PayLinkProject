@@ -527,7 +527,16 @@ export class OperationsService {
         skip,
         take: safeLimit,
         orderBy: { createdAt: 'desc' },
-        include: { actor: true },
+        include: {
+          actor: {
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              accountType: true,
+            },
+          },
+        },
       }),
       this.prisma.auditRecord.count(),
     ]);

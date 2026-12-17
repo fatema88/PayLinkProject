@@ -151,6 +151,14 @@ export default function BillPaymentDialog({
           <div
             className={`payment-result ${result.status === "Completed" ? "result-success" : "result-pending"}`}
           >
+            {result.status === "Completed" && (
+              <img
+                className="mascot-illustration mascot-float result-mascot"
+                src="/mascots/success-check.png"
+                alt=""
+                aria-hidden="true"
+              />
+            )}
             <span className="result-icon">
               {result.status === "Completed" ? (
                 <Check size={24} />

@@ -13,6 +13,7 @@ import {
   House,
   LogOut,
   Menu,
+  MessageCircle,
   Plus,
   ReceiptText,
   Search,
@@ -37,16 +38,20 @@ import {
   type WalletTransaction,
 } from "./api";
 import AuthScreen from "./components/AuthScreen";
+import AdminDashboard from "./components/AdminDashboard";
+import AgentDashboard from "./components/AgentDashboard";
 import BillPaymentDialog, { formatMoney } from "./components/BillPaymentDialog";
 import TopUpDialog from "./components/TopUpDialog";
+import SupportCenter from "./components/SupportCenter";
 
-type Tab = "overview" | "bills" | "activity" | "notifications";
+type Tab = "overview" | "bills" | "activity" | "notifications" | "support";
 
 const navigation: { id: Tab; label: string; icon: typeof House }[] = [
   { id: "overview", label: "Overview", icon: House },
   { id: "bills", label: "Pay bills", icon: ReceiptText },
   { id: "activity", label: "Activity", icon: ArrowLeftRight },
   { id: "notifications", label: "Notifications", icon: Bell },
+  { id: "support", label: "Support", icon: MessageCircle },
 ];
 
 export default function App() {
@@ -76,33 +81,42 @@ export default function App() {
       setIsLoading(false);
       return;
     }
+    const accessToken = token;
 
     let active = true;
     setIsLoading(true);
     setLoadError("");
 
-    Promise.all([
-      apiRequest<Account>("/auth/me", { token }),
-      apiRequest<WalletSnapshot>("/wallet", { token }),
-      apiRequest<Biller[]>("/billers", { token }),
-      apiRequest<{ items: Payment[] }>("/payments?page=1&limit=8", { token }),
-      apiRequest<{ items: WalletTransaction[] }>(
-        "/wallet/transactions?page=1&limit=8",
-        { token },
-      ),
-      apiRequest<Notification[]>("/notifications", { token }),
-    ])
-      .then(
-        ([
-          me,
-          currentWallet,
-          activeBillers,
-          paymentPage,
-          transactionPage,
-          userNotifications,
-        ]) => {
+    async function loadWorkspace() {
+      try {
+        const me = await apiRequest<Account>("/auth/me", {
+          token: accessToken,
+        });
+        if (!active) return;
+        setAccount(me);
+
+        if (me.accountType === "Customer") {
+          const [
+            currentWallet,
+            activeBillers,
+            paymentPage,
+            transactionPage,
+            userNotifications,
+          ] = await Promise.all([
+            apiRequest<WalletSnapshot>("/wallet", { token: accessToken }),
+            apiRequest<Biller[]>("/billers", { token: accessToken }),
+            apiRequest<{ items: Payment[] }>("/payments?page=1&limit=8", {
+              token: accessToken,
+            }),
+            apiRequest<{ items: WalletTransaction[] }>(
+              "/wallet/transactions?page=1&limit=8",
+              { token: accessToken },
+            ),
+            apiRequest<Notification[]>("/notifications", {
+              token: accessToken,
+            }),
+          ]);
           if (!active) return;
-          setAccount(me);
           setWallet(currentWallet);
           setBillers(activeBillers);
           setPayments(paymentPage.items);
@@ -112,9 +126,19 @@ export default function App() {
             ),
           );
           setNotifications(userNotifications);
-        },
-      )
-      .catch((error: unknown) => {
+        } else if (me.accountType === "Agent") {
+          const [currentWallet, transactionPage] = await Promise.all([
+            apiRequest<WalletSnapshot>("/wallet", { token: accessToken }),
+            apiRequest<{ items: WalletTransaction[] }>(
+              "/wallet/transactions?page=1&limit=8",
+              { token: accessToken },
+            ),
+          ]);
+          if (!active) return;
+          setWallet(currentWallet);
+          setTransactions(transactionPage.items);
+        }
+      } catch (error) {
         if (!active) return;
         if (error instanceof ApiError && error.status === 401) {
           window.sessionStorage.removeItem("paylink.access-token");
@@ -123,10 +147,12 @@ export default function App() {
           return;
         }
         setLoadError(getErrorMessage(error));
-      })
-      .finally(() => {
+      } finally {
         if (active) setIsLoading(false);
-      });
+      }
+    }
+
+    void loadWorkspace();
 
     return () => {
       active = false;
@@ -231,6 +257,36 @@ export default function App() {
     );
   }
 
+  if (account.accountType === "Admin") {
+    return (
+      <AdminDashboard account={account} onSignOut={signOut} token={token} />
+    );
+  }
+
+  if (account.accountType === "Agent") {
+    return (
+      <AgentDashboard account={account} onSignOut={signOut} token={token} />
+    );
+  }
+
+  if (account.accountType === "Support") {
+    return (
+      <main className="loading-screen load-error-screen">
+        <span className="modal-symbol">
+          <CircleHelp size={21} />
+        </span>
+        <h1>Support workspace</h1>
+        <p>
+          This web app currently provides customer, agent, and admin workspaces.
+          Sign out to use another account.
+        </p>
+        <button className="button button-quiet" onClick={signOut} type="button">
+          Sign out
+        </button>
+      </main>
+    );
+  }
+
   const firstName = account.name.trim().split(/\s+/)[0] || "there";
   const fullName = (serviceId: number) =>
     billers
@@ -300,9 +356,10 @@ export default function App() {
             <p>We’re here to help you stay on top of things.</p>
             <button
               type="button"
-              onClick={() =>
-                addToast("Contact support through your PayLink administrator.")
-              }
+              onClick={() => {
+                setActiveTab("support");
+                setIsMobileMenuOpen(false);
+              }}
             >
               Get support <ArrowRight size={14} />
             </button>
@@ -434,6 +491,9 @@ export default function App() {
               notifications={notifications}
               onMarkAsRead={markAsRead}
             />
+          )}
+          {activeTab === "support" && token && account && (
+            <SupportCenter accountId={account.id} token={token} />
           )}
         </div>
 
@@ -598,6 +658,11 @@ function Overview({
           <div className="balance-card-art" aria-hidden="true">
             <span className="art-ring art-ring-one" />
             <span className="art-ring art-ring-two" />
+            <img
+              className="mascot-illustration mascot-float balance-mascot"
+              src="/mascots/wallet-payments.png"
+              alt=""
+            />
             <span className="art-star">✦</span>
           </div>
         </div>
@@ -744,10 +809,18 @@ function BillsPage({
 
   return (
     <>
-      <section className="page-intro">
-        <p className="eyebrow">PAY THE EVERYDAY</p>
-        <h1>All your bills, one place.</h1>
-        <p>Choose a provider and we’ll securely fetch the amount due.</p>
+      <section className="page-intro page-intro-mascot">
+        <div>
+          <p className="eyebrow">PAY THE EVERYDAY</p>
+          <h1>All your bills, one place.</h1>
+          <p>Choose a provider and we’ll securely fetch the amount due.</p>
+        </div>
+        <img
+          className="mascot-illustration mascot-float bills-mascot"
+          src="/mascots/billing-receipt.png"
+          alt=""
+          aria-hidden="true"
+        />
       </section>
       <div className="catalog-toolbar">
         <span>
@@ -869,6 +942,7 @@ function ActivityPage({
             title="Your activity will show up here"
             message="Add money or pay your first bill to get started."
             icon={<ArrowLeftRight size={20} />}
+            image="/mascots/savings.png"
           />
         )}
       </section>
@@ -1034,6 +1108,7 @@ function RecentActivity({
           title="Nothing here just yet"
           message="Your wallet activity will appear here after your first transaction."
           icon={<ArrowDownLeft size={20} />}
+          image="/mascots/savings.png"
           action={
             <button className="text-button" onClick={onSeeAll} type="button">
               Explore activity <ArrowRight size={15} />
@@ -1120,16 +1195,27 @@ function EmptyState({
   icon,
   title,
   message,
+  image,
   action,
 }: {
   icon: ReactNode;
   title: string;
   message: string;
+  image?: string;
   action?: ReactNode;
 }) {
   return (
     <div className="empty-state">
-      <span className="empty-state-icon">{icon}</span>
+      {image ? (
+        <img
+          className="mascot-illustration mascot-float empty-state-mascot"
+          src={image}
+          alt=""
+          aria-hidden="true"
+        />
+      ) : (
+        <span className="empty-state-icon">{icon}</span>
+      )}
       <strong>{title}</strong>
       <p>{message}</p>
       {action}

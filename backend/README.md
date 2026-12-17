@@ -93,8 +93,18 @@ connect real SMS and push providers by replacing that sender before production.
 ## Admin, Support, and Reconciliation API
 
 The operations endpoints use JWT bearer authentication and enforce role
-checks (`Admin` or `Support`) in the service layer:
+checks in the service layer. Customer ticket routes are customer-only; the inbox
+and admin operations require an `Admin` account, while staff operations allow
+`Support` or `Admin`:
 
+- Customers can `POST /support/tickets` with `{"subject":"...","message":"..."}`
+  and list or reply to their own tickets with `GET /support/tickets`,
+  `GET /support/tickets/:ticketId`, and
+  `POST /support/tickets/:ticketId/messages`.
+- Admins can read the support inbox with `GET /admin/support/tickets`, open a
+  conversation with `GET /admin/support/tickets/:ticketId`, and reply with
+  `POST /admin/support/tickets/:ticketId/messages`. Admin replies are recorded
+  in the audit log; inboxes refresh while open.
 - `PATCH /admin/customers/:customerId/verification` promotes a customer to
   `Verified`.
 - `PATCH /support/accounts/:accountId/status` blocks or unblocks an account
@@ -187,10 +197,11 @@ $ npm run test:cov
 The black-box test talks to the running API over HTTP only. It exercises
 registration/login, all three biller inquiry adapters, wallet funding, payment
 and idempotency, ledger/receipt, refunds, notifications, and account/role
-isolation. If staff credentials are configured, it also tests support,
-reconciliation, and admin read APIs. It creates uniquely named customer/agent
-accounts and financial test records, so run it only against a disposable or
-development environment.
+isolation, plus customer support ticket creation and ownership. If staff
+credentials are configured, it also tests support operations, reconciliation,
+and admin read APIs; with Admin credentials it exercises the support inbox and
+reply flow. It creates uniquely named customer/agent accounts and financial
+test records, so run it only against a disposable or development environment.
 
 The target defaults to `http://127.0.0.1:3000`. To use another local API set
 `PAYLINK_SYSTEM_BASE_URL`. Remote targets are blocked unless
