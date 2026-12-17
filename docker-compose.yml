@@ -10,9 +10,9 @@ services:
     env_file:
       - .env
     environment:
-      DATABASE_URL: postgresql://paylink:${POSTGRES_PASSWORD:-Fatema_2006}@db:5432/paylink
+      DATABASE_URL: postgresql://paylink:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the root .env file}@db:5432/paylink
       ELECTROCO_BASE_URL: http://electroco:4100
-      ELECTROCO_SIGNING_SECRET: ${ELECTROCO_SIGNING_SECRET:-local-electroco-secret}
+      ELECTROCO_SIGNING_SECRET: ${ELECTROCO_SIGNING_SECRET:?Set ELECTROCO_SIGNING_SECRET in the root .env file}
       ELECTROCO_IDEMPOTENCY_CONFIRMED: ${ELECTROCO_IDEMPOTENCY_CONFIRMED:-true}
       AQUACO_BASE_URL: http://aquaco:4200
       AQUACO_IDEMPOTENCY_CONFIRMED: ${AQUACO_IDEMPOTENCY_CONFIRMED:-true}
@@ -21,7 +21,7 @@ services:
       TOPUPNET_CALLBACK_SECRET: ${TOPUPNET_CALLBACK_SECRET:?Set TOPUPNET_CALLBACK_SECRET to a secret of at least 32 bytes}
       TOPUPNET_IDEMPOTENCY_CONFIRMED: ${TOPUPNET_IDEMPOTENCY_CONFIRMED:-true}
       PAYMENT_DISPATCH_ENCRYPTION_KEY: ${PAYMENT_DISPATCH_ENCRYPTION_KEY:?Set PAYMENT_DISPATCH_ENCRYPTION_KEY to 64 hexadecimal characters}
-      BILL_INQUIRY_FINGERPRINT_SECRET: "PayLink_Local_Fingerprint_Secret_2026_Secure_Key"
+      BILL_INQUIRY_FINGERPRINT_SECRET: ${BILL_INQUIRY_FINGERPRINT_SECRET:?Set BILL_INQUIRY_FINGERPRINT_SECRET to a secret of at least 32 bytes}
     depends_on:
       db:
         condition: service_healthy
@@ -55,12 +55,30 @@ services:
       timeout: 3s
       retries: 10
 
+  admin-seed:
+    profiles:
+      - admin-seed
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["npm", "run", "db:seed"]
+    environment:
+      DATABASE_URL: postgresql://paylink:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the root .env file}@db:5432/paylink
+      JWT_SECRET: ${JWT_SECRET:-}
+      PAYLINK_ADMIN_EMAIL: ${PAYLINK_ADMIN_EMAIL:-}
+      PAYLINK_ADMIN_PASSWORD: ${PAYLINK_ADMIN_PASSWORD:-}
+      PAYLINK_ADMIN_NAME: ${PAYLINK_ADMIN_NAME:-}
+      PAYLINK_ADMIN_PHONE: ${PAYLINK_ADMIN_PHONE:-}
+    depends_on:
+      db:
+        condition: service_healthy
+
   db:
     image: postgres:17-alpine
     container_name: paylink-db
     environment:
       POSTGRES_USER: paylink
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-Fatema_2006}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the root .env file}
       POSTGRES_DB: paylink
     ports:
       - "5432:5432"
@@ -81,7 +99,7 @@ services:
     environment:
       BILLER_KIND: ElectroCo
       PORT: 4100
-      ELECTROCO_SIGNING_SECRET: ${ELECTROCO_SIGNING_SECRET:-local-electroco-secret}
+      ELECTROCO_SIGNING_SECRET: ${ELECTROCO_SIGNING_SECRET:?Set ELECTROCO_SIGNING_SECRET in the root .env file}
       MOCK_DELAY_MS: ${ELECTROCO_MOCK_DELAY_MS:-0}
       MOCK_FAIL_PAYMENTS: ${ELECTROCO_MOCK_FAIL_PAYMENTS:-false}
       MOCK_STATE_DIR: /data

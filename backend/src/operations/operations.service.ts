@@ -57,10 +57,13 @@ export class OperationsService {
     ensureSupportOrAdmin(actor);
     const account = await this.prisma.account.findUnique({
       where: { id: accountId },
-      select: { id: true, status: true },
+      select: { id: true, status: true, accountType: true },
     });
     if (!account) {
       throw new NotFoundException(`Account ${accountId} not found.`);
+    }
+    if (account.accountType !== AccountType.Customer) {
+      throw new BadRequestException('Only customer accounts can be managed here.');
     }
     const status =
       input.status === 'Blocked' ? AccountStatus.Blocked : AccountStatus.Active;
@@ -91,9 +94,26 @@ export class OperationsService {
       where: { billerReference: { contains: trimmed, mode: 'insensitive' } },
       orderBy: { createdAt: 'desc' },
       take: 100,
-      include: {
-        wallet: { include: { account: true } },
-        service: true,
+      select: {
+        id: true,
+        billAmount: true,
+        serviceFee: true,
+        totalAmount: true,
+        status: true,
+        rejectionReason: true,
+        billerReference: true,
+        createdAt: true,
+        wallet: {
+          select: {
+            account: { select: supportCustomerSelect },
+          },
+        },
+        service: {
+          select: {
+            serviceName: true,
+            biller: { select: { name: true } },
+          },
+        },
       },
     });
   }
@@ -102,18 +122,82 @@ export class OperationsService {
     ensureSupportOrAdmin(actor);
     const payment = await this.prisma.payment.findUnique({
       where: { id: paymentId },
-      include: {
-        wallet: { include: { account: true } },
-        service: true,
-        statusHistory: { orderBy: { changedAt: 'asc' } },
-        refundRequests: true,
-        notifications: true,
+      select: {
+        id: true,
+        billAmount: true,
+        serviceFee: true,
+        totalAmount: true,
+        status: true,
+        rejectionReason: true,
+        billerReference: true,
+        createdAt: true,
+        wallet: {
+          select: {
+            account: { select: supportCustomerSelect },
+          },
+        },
+        service: {
+          select: {
+            serviceName: true,
+            biller: { select: { name: true } },
+          },
+        },
+        statusHistory: {
+          orderBy: { changedAt: 'asc' },
+          select: { oldStatus: true, newStatus: true, changedAt: true },
+        },
+        refundRequests: {
+          select: {
+            id: true,
+            amount: true,
+            reason: true,
+            status: true,
+            createdAt: true,
+            supportAccountId: true,
+          },
+        },
       },
     });
     if (!payment) {
       throw new NotFoundException(`Payment ${paymentId} not found.`);
     }
     return payment;
+  }
+
+  async listPendingRefundRequests(actor: AuthenticatedAccount) {
+    ensureSupportOrAdmin(actor);
+    return this.prisma.refundRequest.findMany({
+      where: { status: { in: ['Pending', 'PendingReview'] } },
+      orderBy: { createdAt: 'asc' },
+      take: 100,
+      select: {
+        id: true,
+        paymentId: true,
+        amount: true,
+        reason: true,
+        status: true,
+        createdAt: true,
+        payment: {
+          select: {
+            id: true,
+            billerReference: true,
+            status: true,
+            totalAmount: true,
+            wallet: {
+              select: {
+                account: { select: supportCustomerSelect },
+              },
+            },
+            service: {
+              select: {
+                serviceName: true,
+                biller: { select: { name: true } },
+              },
+            },
+          },
+        },
+      },
+    });
   }
 
   async approveRefund(actor: AuthenticatedAccount, requestId: number) {
@@ -494,7 +578,24 @@ export class OperationsService {
     ensureSupportOrAdmin(actor);
     return this.prisma.reconciliationReport.findMany({
       orderBy: { createdAt: 'desc' },
-      include: { settlement: true },
+      take: 100,
+      select: {
+        id: true,
+        status: true,
+        matchedCount: true,
+        mismatchedCount: true,
+        differences: true,
+        createdAt: true,
+        settlement: {
+          select: {
+            id: true,
+            providerName: true,
+            fileName: true,
+            settlementDate: true,
+            status: true,
+          },
+        },
+      },
     });
   }
 
@@ -502,7 +603,23 @@ export class OperationsService {
     ensureSupportOrAdmin(actor);
     const report = await this.prisma.reconciliationReport.findUnique({
       where: { id: reportId },
-      include: { settlement: true },
+      select: {
+        id: true,
+        status: true,
+        matchedCount: true,
+        mismatchedCount: true,
+        differences: true,
+        createdAt: true,
+        settlement: {
+          select: {
+            id: true,
+            providerName: true,
+            fileName: true,
+            settlementDate: true,
+            status: true,
+          },
+        },
+      },
     });
     if (!report) {
       throw new NotFoundException(
@@ -641,6 +758,15 @@ function ensureSupportOrAdmin(actor: AuthenticatedAccount) {
     );
   }
 }
+
+const supportCustomerSelect = {
+  id: true,
+  name: true,
+  email: true,
+  phone: true,
+  accountType: true,
+  status: true,
+} as const;
 
 function parseRejectReason(input: unknown): string {
   if (

@@ -75,7 +75,7 @@ export class SupportService {
   }
 
   listAdminTickets(actor: AuthenticatedAccount) {
-    ensureAdmin(actor);
+    ensureSupportOrAdmin(actor);
     return this.prisma.supportTicket.findMany({
       orderBy: { updatedAt: 'desc' },
       take: 100,
@@ -91,7 +91,7 @@ export class SupportService {
   }
 
   async getAdminTicket(actor: AuthenticatedAccount, ticketId: number) {
-    ensureAdmin(actor);
+    ensureSupportOrAdmin(actor);
     const ticket = await this.prisma.supportTicket.findUnique({
       where: { id: ticketId },
       include: {
@@ -125,7 +125,7 @@ export class SupportService {
     ticketId: number,
     input: { message: string },
   ) {
-    ensureAdmin(actor);
+    ensureSupportOrAdmin(actor);
     return this.reply(actor, ticketId, input.message, {
       status: SupportTicketStatus.Answered,
     });
@@ -166,18 +166,16 @@ export class SupportService {
         },
         include: { sender: { select: senderSelect } },
       });
-      if (actor.accountType === AccountType.Admin) {
-        await transaction.auditRecord.create({
-          data: {
-            actorAccountId: actor.id,
-            action: 'SUPPORT_TICKET_REPLIED',
-            entityType: 'SupportTicket',
-            entityId: ticketId,
-            reason: 'support_ticket_reply',
-            details: { messageId: created.id },
-          },
-        });
-      }
+      await transaction.auditRecord.create({
+        data: {
+          actorAccountId: actor.id,
+          action: 'SUPPORT_TICKET_REPLIED',
+          entityType: 'SupportTicket',
+          entityId: ticketId,
+          reason: 'support_ticket_reply',
+          details: { messageId: created.id },
+        },
+      });
       return created;
     });
   }
@@ -189,8 +187,13 @@ function ensureCustomer(actor: AuthenticatedAccount): void {
   }
 }
 
-function ensureAdmin(actor: AuthenticatedAccount): void {
-  if (actor.accountType !== AccountType.Admin) {
-    throw new ForbiddenException('Only admins can manage support tickets.');
+function ensureSupportOrAdmin(actor: AuthenticatedAccount): void {
+  if (
+    actor.accountType !== AccountType.Support &&
+    actor.accountType !== AccountType.Admin
+  ) {
+    throw new ForbiddenException(
+      'Only support staff or admins can manage the support inbox.',
+    );
   }
 }
