@@ -534,6 +534,7 @@ describe('PaymentsService', () => {
       holdFunds: walletHold,
       captureHeldFunds: walletCapture,
       releaseHeldFunds: walletRelease,
+      creditAgentCommission: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
     };
 
     service = new PaymentsService(
@@ -1153,13 +1154,13 @@ describe('PaymentsService', () => {
     expect(refundRequestFindMany).not.toHaveBeenCalled();
   });
 
-  it('rejects payment creation by a non-customer', async () => {
+  it('requires customerAccountId for agent payment creation', async () => {
     await expect(
       service.createPayment(
         { ...customer, accountType: AccountType.Agent },
         createInput(),
       ),
-    ).rejects.toBeInstanceOf(ForbiddenException);
+    ).rejects.toBeInstanceOf(BadRequestException);
     expect(rawQuery).not.toHaveBeenCalled();
   });
 

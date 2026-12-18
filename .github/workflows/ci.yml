@@ -35,8 +35,22 @@ jobs:
       - name: Run lint
         run: npm run lint
 
+      - name: Run mock-biller tests
+        run: npm run test:mocks
+
+      - name: Run API e2e tests
+        run: npm run test:e2e -- --runInBand
+
       - name: Run tests and report coverage
         run: npm run test:cov -- --runInBand
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: paylink-coverage
+          path: backend/coverage
+          if-no-files-found: warn
 
   frontend-build:
     runs-on: ubuntu-latest
@@ -107,3 +121,40 @@ jobs:
       - name: Stop Compose stack
         if: always()
         run: docker compose down --volumes
+
+  deploy-locally:
+    if: github.ref == 'refs/heads/main'
+    runs-on: self-hosted
+    needs: [compose-smoke-test]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Ensure local deployment secrets
+        shell: bash
+        run: |
+          if [ ! -f .env ]; then
+            cp .env.example .env
+          fi
+          sed -i "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$(openssl rand -hex 32)|" .env
+          sed -i "s|^JWT_SECRET=.*|JWT_SECRET=$(openssl rand -hex 32)|" .env
+          sed -i "s|^BILL_INQUIRY_FINGERPRINT_SECRET=.*|BILL_INQUIRY_FINGERPRINT_SECRET=$(openssl rand -hex 32)|" .env
+          sed -i "s|^PAYMENT_DISPATCH_ENCRYPTION_KEY=.*|PAYMENT_DISPATCH_ENCRYPTION_KEY=$(openssl rand -hex 32)|" .env
+          sed -i "s|^TOPUPNET_CALLBACK_SECRET=.*|TOPUPNET_CALLBACK_SECRET=$(openssl rand -hex 32)|" .env
+          sed -i "s|^RABBITMQ_USER=.*|RABBITMQ_USER=paylink_local|" .env
+          sed -i "s|^RABBITMQ_PASSWORD=.*|RABBITMQ_PASSWORD=$(openssl rand -hex 32)|" .env
+          sed -i "s|^ELECTROCO_SIGNING_SECRET=.*|ELECTROCO_SIGNING_SECRET=$(openssl rand -hex 32)|" .env
+
+      - name: Deploy verified Compose revision
+        run: docker compose up -d --build --wait
+
+      - name: Verify API health
+        run: |
+          node -e "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+
+      - name: Documented rollback
+        if: failure()
+        run: |
+          docker compose down --remove-orphans
+          echo "Deployment failed. Re-run the previous verified revision from main, restore the database backup if required, and run docker compose up -d --build --wait."

@@ -3,15 +3,21 @@ import { BadRequestException } from '@nestjs/common';
 export interface BillInquiryInput {
   serviceId: number;
   fields: Record<string, string>;
+  customerAccountId?: number;
 }
 
 export function parseBillInquiryInput(input: unknown): BillInquiryInput {
   const body = asRecord(input);
   if (
-    Object.keys(body).some((key) => key !== 'serviceId' && key !== 'fields')
+    Object.keys(body).some(
+      (key) =>
+        key !== 'serviceId' &&
+        key !== 'fields' &&
+        key !== 'customerAccountId',
+    )
   ) {
     throw new BadRequestException(
-      'Only serviceId and fields are allowed in the request.',
+      'Only serviceId, fields, and customerAccountId are allowed in the request.',
     );
   }
 
@@ -23,6 +29,11 @@ export function parseBillInquiryInput(input: unknown): BillInquiryInput {
   ) {
     throw new BadRequestException('serviceId must be a positive safe integer.');
   }
+
+  const customerAccountId =
+    body['customerAccountId'] === undefined
+      ? undefined
+      : parsePositiveInteger(body['customerAccountId'], 'customerAccountId');
 
   const rawFields = asRecord(body['fields'], 'fields');
   const entries = Object.entries(rawFields);
@@ -43,7 +54,18 @@ export function parseBillInquiryInput(input: unknown): BillInquiryInput {
     fields[fieldName] = value;
   }
 
-  return { serviceId, fields };
+  return { serviceId, fields, ...(customerAccountId === undefined ? {} : { customerAccountId }) };
+}
+
+function parsePositiveInteger(value: unknown, name: string): number {
+  if (
+    typeof value !== 'number' ||
+    !Number.isSafeInteger(value) ||
+    value <= 0
+  ) {
+    throw new BadRequestException(`${name} must be a positive safe integer.`);
+  }
+  return value;
 }
 
 function asRecord(

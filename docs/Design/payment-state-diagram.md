@@ -13,6 +13,7 @@ stateDiagram-v2
     SentToBiller --> Failed : Biller refuses
     SentToBiller --> Unknown : Timeout reached
 
+    Unknown --> SentToBiller : Re-query dispatch
     Unknown --> Completed : Biller later confirms (callback/retry/settlement)
     Unknown --> Failed : Biller later refuses or not in settlement
 
