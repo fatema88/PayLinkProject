@@ -15,3 +15,8 @@ if (process.env.BILL_INQUIRY_FINGERPRINT_SECRET === undefined) {
 if (process.env.JWT_SECRET === undefined) {
   process.env.JWT_SECRET = 'test-jwt-secret-with-at-least-32-bytes';
 }
+
+if (process.env.DATABASE_URL === undefined) {
+  process.env.DATABASE_URL =
+    'postgresql://paylink:paylink_test@127.0.0.1:5432/paylink_test?schema=public';
+}
