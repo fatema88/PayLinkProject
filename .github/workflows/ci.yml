@@ -11,6 +11,24 @@ jobs:
   build-and-test:
     runs-on: ubuntu-latest
 
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: paylink
+          POSTGRES_PASSWORD: paylink_test
+          POSTGRES_DB: paylink_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U paylink -d paylink_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DATABASE_URL: postgresql://paylink:paylink_test@127.0.0.1:5432/paylink_test?schema=public
+
     defaults:
       run:
         working-directory: backend
@@ -37,6 +55,9 @@ jobs:
 
       - name: Run mock-biller tests
         run: npm run test:mocks
+
+      - name: Apply database migrations
+        run: npx prisma migrate deploy
 
       - name: Run API e2e tests
         run: npm run test:e2e -- --runInBand
