@@ -1,0 +1,133 @@
+@startuml PayLinkDeploymentPhysicalView
+title PayLink - Deployment / Physical View
+
+skinparam componentStyle rectangle
+skinparam shadowing false
+skinparam nodeStyle rectangle
+
+actor "Browser User" as Browser
+
+cloud "GitHub Repository" as GitHub {
+  component "GitHub Actions" as Actions
+  database "Repository / Source" as Repo
+}
+
+node "Docker Compose Host - Implemented Local Deployment" {
+  node "Frontend Container\nReact + Vite\nport 5173" as Frontend {
+    component "Vite Web App" as Vite
+  }
+
+  node "paylink-app\nNode 22 / NestJS\nport 3000" as AppNode {
+    component "PayLink API" as API
+    component "Payment dispatch recovery" as Dispatch
+    component "Transactional outbox publisher" as Outbox
+  }
+
+  node "paylink-notifications\nNode 22 / NestJS" as NotificationsNode {
+    component "Notifications Worker" as Notifications
+  }
+
+  node "paylink-reconciliation\nNode 22 / NestJS" as ReconciliationNode {
+    component "Reconciliation Worker" as Reconciliation
+  }
+
+  node "paylink-db\npostgres:17-alpine\nport 5432" as DatabaseNode {
+    database "PostgreSQL 17" as PostgreSQL
+  }
+
+  node "paylink-rabbitmq\nrabbitmq:4-alpine\n5672" as BrokerNode {
+    queue "paylink.events" as Events
+    queue "paylink.retry" as Retry
+    queue "paylink.dead" as Dead
+  }
+
+  node "ElectroCo Mock\nport 4100" as ElectroNode
+  node "AquaCo Mock\nport 4200" as AquaNode
+  node "TopUpNet Mock\nport 4300" as TopNode
+}
+
+node "GitHub Actions / CI Runner - Implemented" as CIRunner {
+  component "checkout" as Checkout
+  component "npm ci" as Install
+  component "build" as Build
+  component "lint" as Lint
+  component "mock-biller tests" as MockTests
+  component "PostgreSQL service" as CITestDB
+  component "Prisma migrate deploy" as Migrate
+  component "e2e tests" as E2E
+  component "coverage tests" as Coverage
+  component "frontend build" as FrontBuild
+  component "Docker Compose smoke test" as ComposeSmoke
+  component "coverage artifact" as CoverageArtifact
+}
+
+node "Local Self-Hosted Runner - Workflow Job\nOnly on main" as LocalRunner {
+  component "Docker Compose deployment" as LocalDeploy
+  component "Health check" as Health
+}
+
+Browser --> Frontend : HTTP :5173
+Frontend --> AppNode : same-origin proxy / HTTP :3000
+AppNode --> DatabaseNode : PostgreSQL / PrismaPg
+AppNode --> BrokerNode : AMQP :5672
+NotificationsNode --> DatabaseNode : PostgreSQL / PrismaPg
+NotificationsNode --> BrokerNode : AMQP :5672
+ReconciliationNode --> DatabaseNode : PostgreSQL / PrismaPg
+ReconciliationNode --> BrokerNode : AMQP :5672
+
+AppNode --> ElectroNode : REST / HMAC v2
+AppNode --> AquaNode : SOAP-style XML / HTTP
+AppNode --> TopNode : REST
+TopNode --> AppNode : signed callback
+
+GitHub --> CIRunner : push / pull_request
+Repo --> Checkout
+Actions --> Checkout
+Checkout --> Install
+Install --> Build
+Build --> Lint
+Lint --> MockTests
+MockTests --> CITestDB
+CITestDB --> Migrate
+Migrate --> E2E
+E2E --> Coverage
+Coverage --> CoverageArtifact
+FrontBuild --> ComposeSmoke
+ComposeSmoke --> LocalRunner : on main through needs job
+LocalRunner --> LocalDeploy
+LocalDeploy --> AppNode : docker compose up --build --wait
+LocalDeploy --> NotificationsNode
+LocalDeploy --> ReconciliationNode
+LocalDeploy --> DatabaseNode
+LocalDeploy --> BrokerNode
+LocalDeploy --> Health : /health
+
+database "postgres_data" as PostgresVolume
+database "rabbitmq_data" as RabbitVolume
+database "electroco_payment_data" as ElectroVolume
+database "aquaco_payment_data" as AquaVolume
+database "topupnet_payment_data" as TopVolume
+
+PostgresVolume --> DatabaseNode
+RabbitVolume --> BrokerNode
+ElectroVolume --> ElectroNode
+AquaVolume --> AquaNode
+TopVolume --> TopNode
+
+note bottom of CIRunner
+  CI implements build, lint, unit/mock/e2e/coverage tests, frontend build,
+  coverage artifact upload, and Docker Compose smoke testing.
+end note
+
+note bottom of LocalRunner
+  Automatic deployment is implemented only as a main-branch self-hosted
+  runner job that runs Docker Compose locally and performs an API health check.
+  No cloud deployment stage is implemented.
+end note
+
+note bottom of DatabaseNode
+  Discrepancy: project documentation previously mentions SQL Server,
+  but implementation and deployment use PostgreSQL 17.
+end note
+
+@enduml
