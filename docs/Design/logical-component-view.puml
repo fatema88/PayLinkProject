@@ -1,0 +1,122 @@
+@startuml PayLinkLogicalComponentView
+title PayLink - Logical / Component View
+
+skinparam componentStyle rectangle
+skinparam shadowing false
+skinparam packageStyle rectangle
+left to right direction
+
+actor "Customer / Agent / Admin / Support" as User
+component "React + Vite Web Client" as Web
+
+package "PayLink Main Application - NestJS Modular Monolith" {
+  package "API / Application Entry Layer" {
+    component "Controllers" as Controllers
+    component "DTOs & Validation" as DTO
+    component "Swagger / OpenAPI" as Swagger
+  }
+
+  package "Authentication & User Management" {
+    component "AuthModule\nAuthService" as Auth
+  }
+
+  package "Business Modules" {
+    component "BillersModule\nBiller Catalog" as Catalog
+    component "BillInquiriesModule" as Inquiries
+    component "FeesModule\nFee Strategies & Promotions" as Fees
+    component "Fraud Checks" as Fraud
+    component "PaymentsModule\nPayment Lifecycle & Idempotency" as Payments
+    component "WalletModule\nWallet & Ledger" as Wallet
+    component "NotificationsModule" as Notifications
+    component "OperationsModule" as Operations
+    component "SupportModule" as Support
+    component "ReconciliationModule" as Reconciliation
+  }
+
+  package "Biller Integration" {
+    interface "Biller Adapter Interface" as AdapterAPI
+    component "BillerAdapterFactory" as AdapterFactory
+    component "ElectroCoAdapter" as ElectroCo
+    component "AquaCoAdapter" as AquaCo
+    component "TopUpNetAdapter" as TopUp
+  }
+
+  package "Events / Data Infrastructure" {
+    component "OutboxService" as Outbox
+    component "RabbitMqClient" as BrokerClient
+    component "PrismaService" as Prisma
+  }
+}
+
+database "PostgreSQL 17\nPrisma schema" as DB
+
+component "ElectroCo Mock" as ElectroMock
+component "AquaCo Mock" as AquaMock
+component "TopUpNet Mock" as TopMock
+component "RabbitMQ 4" as Rabbit
+
+package "Separately Deployed Worker Processes - Implemented" {
+  component "Notifications Worker\nnotifications.main.ts" as NotificationsWorker
+  component "Reconciliation Worker\nreconciliation.main.ts" as ReconciliationWorker
+}
+
+User --> Web : HTTP
+Web --> Controllers : HTTP / JSON
+Controllers --> DTO : validates input
+Controllers --> Swagger : document endpoints
+Controllers --> Auth
+Controllers --> Catalog
+Controllers --> Inquiries
+Controllers --> Payments
+Controllers --> Wallet
+Controllers --> Notifications
+Controllers --> Operations
+Controllers --> Support
+
+Payments --> Fraud : limits / velocity / account checks
+Payments --> Wallet : hold, capture, release
+Payments --> AdapterFactory : select provider
+Inquiries --> Fees : calculate fee / promotion
+Inquiries --> AdapterFactory : inquire
+Catalog --> Prisma : manage billers and services
+Inquiries --> Prisma
+Fees --> Prisma
+Payments --> Prisma
+Wallet --> Prisma
+Notifications --> Prisma
+Operations --> Prisma
+Support --> Prisma
+Reconciliation --> Prisma
+Auth --> Prisma
+Prisma --> DB : SQL through PrismaPg
+
+AdapterFactory --> AdapterAPI
+AdapterAPI <|.. ElectroCo
+AdapterAPI <|.. AquaCo
+AdapterAPI <|.. TopUp
+ElectroCo --> ElectroMock : REST / JSON / HMAC v2
+AquaCo --> AquaMock : SOAP-style XML / HTTP
+TopUp --> TopMock : REST / callback
+
+Payments --> Outbox : record status events transactionally
+Outbox --> BrokerClient : publish confirmed event
+BrokerClient --> Rabbit
+Rabbit --> NotificationsWorker : payment status events
+Rabbit --> ReconciliationWorker : payment / report events
+NotificationsWorker --> Notifications : process event / delivery retry
+ReconciliationWorker --> Reconciliation : journal events
+
+note bottom of Rabbit
+  The workers are implemented as separate Docker targets and processes,
+  but currently share PostgreSQL through Prisma. They are event-driven
+  workers, not independently database-owned microservices.
+end note
+
+legend left
+  |= Style |= Meaning |
+  | <#LightBlue> Blue package | Implemented in the main modular monolith |
+  | <#LightGreen> Green package | Implemented separately deployed worker process |
+  | Solid arrow | Implemented dependency or runtime communication |
+endlegend
+
+@enduml

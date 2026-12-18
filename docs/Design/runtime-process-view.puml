@@ -1,0 +1,141 @@
+@startuml PayLinkRuntimeSuccess
+title Runtime / Process View - Successful Bill Payment
+
+actor Customer
+participant "React / API Client" as Client
+participant "NestJS API\nControllers / DTO Validation" as API
+participant "PaymentsService" as Payment
+participant "FraudChecksService" as Fraud
+participant "WalletService\nLedger" as Wallet
+participant "PaymentDispatch\nRecovery Sweep" as Dispatch
+participant "BillerAdapterFactory" as Factory
+participant "Selected Mock Biller" as Biller
+participant "OutboxService" as Outbox
+
+Customer -> Client : Confirm bill payment
+Client -> API : POST /payments\nbillInquiryId, idempotencyKey, fields
+API -> API : Authenticate JWT and validate DTO
+API -> Payment : createPayment()
+
+Payment -> Payment : Check 24-hour idempotency key
+alt Repeated valid request
+  Payment --> API : Return existing payment result
+else New request
+  Payment -> Fraud : Evaluate account, amount, daily limit,\nvelocity and available balance
+  Fraud --> Payment : Checks pass
+  Payment -> Wallet : Lock wallet / hold total amount
+  Wallet -> Wallet : Create Available debit + Held credit ledger entries
+  Wallet --> Payment : Hold committed
+  Payment -> Payment : Initiated -> FundsHeld
+  Payment -> Dispatch : Persist PaymentDispatch\nand encrypted provider request
+  Dispatch -> Factory : Claim dispatch lease
+  Factory -> Biller : Submit payment using selected adapter
+  Biller --> Dispatch : Completed result\nplus provider reference
+  Dispatch -> Payment : Apply result in database transaction
+  Payment -> Wallet : Capture held funds
+  Wallet -> Wallet : Record Held debit and terminal charge
+  Payment -> Payment : SentToBiller -> Completed
+  Payment -> Outbox : Record paylink.payment.status-changed.v1
+  Payment --> API : Serialized completed payment
+  API --> Client : HTTP success / receipt data
+  Client --> Customer : Payment completed
+end
+
+note over Payment,Outbox
+  Status history, wallet operations and the outbox event are committed
+  by database transactions. The exact mock-biller outcome can also arrive
+  by callback or status re-query instead of a direct submit response.
+end note
+
+@enduml
+
+@startuml PayLinkRuntimeFailure
+title Runtime / Process View - Failed Payment and Hold Release
+
+actor Customer
+participant "NestJS API" as API
+participant "PaymentsService" as Payment
+participant "PaymentDispatch" as Dispatch
+participant "BillerAdapter" as Adapter
+participant "Mock Biller" as Biller
+participant "WalletService\nLedger" as Wallet
+participant "OutboxService" as Outbox
+participant "NotificationsWorker" as Notifications
+
+Customer -> API : Initiate payment
+API -> Payment : Validate and hold funds
+Payment -> Dispatch : Submit or dispatch payment
+Dispatch -> Adapter : Normalize provider call
+Adapter -> Biller : Request payment
+
+alt Biller refuses
+  Biller --> Adapter : Refusal / error code
+  Adapter --> Dispatch : Failed result
+else Timeout or no answer
+  Biller --> Adapter : No result
+  Adapter --> Dispatch : Unknown / timeout
+end
+
+alt Confirmed failure
+  Dispatch -> Payment : SentToBiller -> Failed
+  Payment -> Wallet : Release held funds
+  Wallet -> Wallet : Create Held debit + Available credit ledger entries
+  Payment -> Payment : Failed -> Refunded
+  Payment -> Outbox : Record terminal status event
+  Outbox -> Notifications : Event delivered asynchronously
+  Notifications -> Notifications : Create SMS + Push records and retry delivery
+  Payment --> API : Failed / Refunded result
+else Timeout remains Unknown
+  Payment -> Payment : SentToBiller -> Unknown
+  note over Payment,Wallet
+    Unknown funds remain held. They are not refunded automatically.
+  end note
+  Payment -> Payment : Re-query later or reconcile before a final status
+end
+
+@enduml
+
+@startuml PayLinkRuntimeAsync
+title Runtime / Process View - Asynchronous Events and Workers
+
+participant "PaymentsService\nor ReconciliationService" as Producer
+participant "OutboxService" as Outbox
+participant "PostgreSQL\noutbox_event" as DB
+participant "RabbitMQ\npaylink.events" as EventsExchange
+queue "paylink.notifications.payment-events.v1" as NotificationQueue
+queue "paylink.notifications.payment-events.v1.retry" as NotificationRetry
+queue "paylink.notifications.payment-events.v1.dead" as NotificationDead
+participant "NotificationsWorker\n/ NotificationsService" as Notifications
+queue "paylink.reconciliation.events.v1" as ReconQueue
+participant "ReconciliationWorker\n/ ReconciliationEvent journal" as Recon
+
+Producer -> Outbox : Record event in the same DB transaction
+Outbox -> DB : Lease and poll outbox_event
+Outbox -> EventsExchange : Publisher-confirm publish
+
+EventsExchange --> NotificationQueue : routing key\npaylink.payment.status-changed.v1
+NotificationQueue -> Notifications : Consume event
+Notifications -> Notifications : Validate event and create SMS / Push notifications
+Notifications -> DB : Persist notification / update delivery state
+
+alt Consumer processing fails
+  Notifications --> NotificationRetry : Retry exchange / 5-second delayed retry
+  NotificationRetry --> NotificationQueue : Dead-letter routing
+else Maximum retries reached
+  NotificationRetry --> NotificationDead : Dead-letter exchange
+end
+
+EventsExchange --> ReconQueue : routing key paylink.#.v1
+ReconQueue -> Recon : Consume payment/report events
+Recon -> DB : Journal ReconciliationEvent with event idempotency
+
+participant "OutboxPublisher" as Publisher
+Publisher -> Producer : Poll outbox when RabbitMQ is unavailable
+
+note over Outbox,DB
+  The outbox publisher retries publication with exponential backoff.
+  RabbitMQ consumer handlers retry failed processing up to 3 times,
+  then route to the queue-specific dead-letter queue.
+end note
+
+@enduml
