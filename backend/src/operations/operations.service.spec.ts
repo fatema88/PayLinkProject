@@ -11,6 +11,7 @@ import {
   VerificationLevel,
 } from '../../generated/prisma/enums';
 import type { AuthenticatedAccount } from '../auth/auth.types';
+import { ReconciliationService } from '../reconciliation/reconciliation.service';
 import { OperationsService } from './operations.service';
 
 type AsyncMock = jest.Mock<(...args: unknown[]) => Promise<unknown>>;
@@ -91,7 +92,15 @@ describe('OperationsService', () => {
     payments = {
       resolveUnknownFromSettlement: jest.fn(async () => 'Completed'),
     };
-    service = new OperationsService(prisma, payments as never);
+    service = new OperationsService(
+      prisma,
+      payments as never,
+      new ReconciliationService(
+        prisma,
+        payments as never,
+        { record: jest.fn(async () => 'event-id') } as never,
+      ),
+    );
   });
 
   it('does not allow Support to change a staff account status', async () => {
@@ -376,6 +385,47 @@ describe('OperationsService', () => {
         mismatchedCount: 0,
       }),
     );
+  });
+
+  it('returns the original report when the same settlement file is uploaded twice', async () => {
+    const report = {
+      id: 94,
+      matchedCount: 1,
+      mismatchedCount: 0,
+      differences: [],
+    };
+    prisma.settlementFile.findUnique
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({
+        id: 84,
+        reports: [report],
+      });
+    prisma.payment.findMany.mockResolvedValue([
+      {
+        id: 65,
+        billerReference: 'REF-65',
+        totalAmount: '60.00',
+        status: 'Completed',
+      },
+    ]);
+    prisma.settlementFile.create.mockResolvedValue({ id: 84 });
+    prisma.reconciliationReport.create.mockResolvedValue(report);
+
+    const input = {
+      providerName: 'ElectroCo',
+      fileName: 'day.csv',
+      settlementDate: '2026-12-17',
+      rows: [{ billerReference: 'REF-65', amount: '60.00' }],
+    };
+    const first = await service.uploadSettlement(admin, input);
+    const second = await service.uploadSettlement(admin, {
+      ...input,
+      fileName: 'renamed.csv',
+    });
+
+    expect(second).toEqual(first);
+    expect(prisma.settlementFile.create).toHaveBeenCalledTimes(1);
+    expect(prisma.reconciliationReport.create).toHaveBeenCalledTimes(1);
   });
 
   it('flags a settlement entry when PayLink has the payment as Failed', async () => {

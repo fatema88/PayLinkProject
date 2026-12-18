@@ -363,6 +363,7 @@ model Notification {
   id             Int                        @id @default(autoincrement()) @map("notification_id")
   accountId      Int                        @map("account_id")
   paymentId      Int?                       @map("payment_id")
+  sourceEventId  String?                    @map("source_event_id") @db.Uuid
   channel        NotificationChannel
   message        String                     @db.Text
   deliveryStatus NotificationDeliveryStatus @map("delivery_status")
@@ -377,7 +378,43 @@ model Notification {
 
   @@index([accountId, createdAt])
   @@index([deliveryStatus, nextAttemptAt])
+  @@unique([sourceEventId, channel])
   @@map("notification")
+}
+
+model OutboxEvent {
+  id              String    @id @db.Uuid
+  eventType       String    @map("event_type")
+  schemaVersion   Int       @map("schema_version")
+  aggregateType   String    @map("aggregate_type")
+  aggregateId     String    @map("aggregate_id")
+  deduplicationKey String   @unique @map("deduplication_key")
+  payload         Json      @db.JsonB
+  occurredAt      DateTime  @map("occurred_at") @db.Timestamptz(6)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  publishedAt     DateTime? @map("published_at") @db.Timestamptz(6)
+  nextAttemptAt   DateTime  @default(now()) @map("next_attempt_at") @db.Timestamptz(6)
+  publishAttempts Int       @default(0) @map("publish_attempts")
+  leaseToken      String?   @map("lease_token") @db.Uuid
+  leaseExpiresAt  DateTime? @map("lease_expires_at") @db.Timestamptz(6)
+  lastError       String?   @map("last_error") @db.VarChar(100)
+
+  @@index([publishedAt, nextAttemptAt, leaseExpiresAt])
+  @@map("outbox_event")
+}
+
+model ReconciliationEvent {
+  eventId       String   @id @map("event_id") @db.Uuid
+  eventType     String   @map("event_type")
+  aggregateType String   @map("aggregate_type")
+  aggregateId   String   @map("aggregate_id")
+  payload       Json     @db.JsonB
+  occurredAt    DateTime @map("occurred_at") @db.Timestamptz(6)
+  receivedAt    DateTime @default(now()) @map("received_at") @db.Timestamptz(6)
+
+  @@index([eventType, receivedAt])
+  @@index([aggregateType, aggregateId, occurredAt])
+  @@map("reconciliation_event")
 }
 
 model AuditRecord {
@@ -439,6 +476,7 @@ model SettlementFile {
   id           Int                   @id @default(autoincrement()) @map("settlement_id")
   providerName String                @map("provider_name")
   fileName     String                @map("file_name")
+  contentHash  String?               @unique @map("content_hash") @db.Char(64)
   settlementDate DateTime             @default(now()) @map("settlement_date") @db.Date
   content      Json                  @db.JsonB
   status       String

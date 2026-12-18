@@ -77,14 +77,26 @@ jobs:
 
       - name: Create development-only Compose secrets
         run: |
+          postgres_password="$(openssl rand -hex 32)"
+          electroco_signing_secret="$(openssl rand -hex 32)"
+          jwt_secret="$(openssl rand -hex 32)"
+          fingerprint_secret="$(openssl rand -hex 32)"
+          topupnet_callback_secret="$(openssl rand -hex 32)"
+          payment_dispatch_key="$(openssl rand -hex 32)"
+          rabbitmq_password="$(openssl rand -hex 32)"
           printf '%s\n' \
-            'POSTGRES_PASSWORD=ci-only-postgres-password' \
-            'ELECTROCO_SIGNING_SECRET=ci-only-electroco-signing-secret' \
-            'JWT_SECRET=ci-only-jwt-secret-with-at-least-32-bytes' \
-            'BILL_INQUIRY_FINGERPRINT_SECRET=ci-only-fingerprint-secret-with-at-least-32-bytes' \
-            'TOPUPNET_CALLBACK_SECRET=ci-only-topupnet-callback-secret-with-32-bytes' \
-            'PAYMENT_DISPATCH_ENCRYPTION_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef' \
+            "POSTGRES_PASSWORD=$postgres_password" \
+            "ELECTROCO_SIGNING_SECRET=$electroco_signing_secret" \
+            "JWT_SECRET=$jwt_secret" \
+            "BILL_INQUIRY_FINGERPRINT_SECRET=$fingerprint_secret" \
+            "TOPUPNET_CALLBACK_SECRET=$topupnet_callback_secret" \
+            "PAYMENT_DISPATCH_ENCRYPTION_KEY=$payment_dispatch_key" \
+            'RABBITMQ_USER=paylink_ci' \
+            "RABBITMQ_PASSWORD=$rabbitmq_password" \
             > .env
+          unset postgres_password electroco_signing_secret jwt_secret
+          unset fingerprint_secret topupnet_callback_secret payment_dispatch_key
+          unset rabbitmq_password
 
       - name: Build and start the Compose stack
         run: docker compose up --build -d --wait

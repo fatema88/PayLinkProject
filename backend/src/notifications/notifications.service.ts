@@ -32,6 +32,7 @@ interface PaymentNotificationData {
   accountId: number;
   paymentId: number;
   status: PaymentStatus;
+  sourceEventId?: string;
   billerName: string;
   billAmount: Prisma.Decimal;
   serviceFee: Prisma.Decimal;
@@ -51,6 +52,9 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   onModuleInit(): void {
+    if (process.env['NOTIFICATIONS_WORKER_ENABLED'] === 'false') {
+      return;
+    }
     this.dispatchTimer = setInterval(() => {
       void this.processPendingNotifications().catch((error: unknown) => {
         this.logger.error(
@@ -163,11 +167,62 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
           paymentId: payment.paymentId,
           channel,
           message,
+          ...(payment.sourceEventId
+            ? { sourceEventId: payment.sourceEventId }
+            : {}),
           deliveryStatus: NotificationDeliveryStatus.Pending,
           nextAttemptAt: new Date(),
         }),
       ),
+      skipDuplicates: true,
     });
+  }
+
+  async handlePaymentStatusEvent(
+    eventId: string,
+    paymentId: number,
+    status: PaymentStatus,
+  ): Promise<void> {
+    if (
+      status !== PaymentStatus.Completed &&
+      status !== PaymentStatus.Refunded
+    ) {
+      return;
+    }
+    const payment = await this.prisma.payment.findUnique({
+      where: { id: paymentId },
+      select: {
+        id: true,
+        status: true,
+        billAmount: true,
+        serviceFee: true,
+        totalAmount: true,
+        billerReference: true,
+        wallet: { select: { accountId: true } },
+        service: { select: { biller: { select: { name: true } } } },
+      },
+    });
+    if (!payment) {
+      throw new NotFoundException(
+        `Payment ${paymentId} from event ${eventId} was not found.`,
+      );
+    }
+    if (payment.status !== status) {
+      return;
+    }
+    await this.prisma.$transaction((transaction) =>
+      this.enqueuePaymentNotifications(transaction, {
+        accountId: payment.wallet.accountId,
+        paymentId: payment.id,
+        status,
+        sourceEventId: eventId,
+        billerName: payment.service.biller.name,
+        billAmount: payment.billAmount,
+        serviceFee: payment.serviceFee,
+        totalAmount: payment.totalAmount,
+        reference: payment.billerReference,
+      }),
+    );
   }
 
   async processPendingNotifications(): Promise<void> {
