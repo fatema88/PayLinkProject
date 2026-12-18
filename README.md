@@ -17,13 +17,15 @@ PayLink is a backend system designed for bill payments and digital wallet manage
 
 ## Design Documentation
 
-- **Payment Life Cycle State Diagram**: `Docs/Design/payment-state-diagram.md`
-- **Prompt Log**: `Docs/prompt-log.md`
+- **Payment Life Cycle State Diagram**: `docs/Design/payment-state-diagram.md`
+- **Current Architecture**: `docs/Design/architecture-diagram.md`
+- **Architecture Decision Records**: `docs/adr/`
+- **Prompt Log**: `docs/prompt-log.md`
 
 ## Workflow & Contributing
 
 - Create a feature/design branch from `main` instead of committing directly to `main`.
-- Keep design diagrams as source files (`Mermaid` / `PlantUML`) under `Docs/Design/` and log AI-assisted steps in `Docs/prompt-log.md`.
+- Keep design diagrams as source files (`Mermaid` / `PlantUML`) under `docs/Design/` and log AI-assisted steps in `docs/prompt-log.md`.
 - Open a **Pull Request** for review before merging into `main`.
 
 ## System Test
@@ -47,6 +49,10 @@ Compose stack is running. Start or rebuild the stack with:
 ```powershell
 docker compose up -d --build
 ```
+
+Before starting the stack, set `RABBITMQ_USER` and a locally generated,
+strong `RABBITMQ_PASSWORD` in the root `.env` file. Do not commit `.env`; keep
+the password in the team's approved secret manager.
 
 For frontend-only development, install its dependencies once with
 `npm --prefix frontend install`, then run `npm run frontend:dev` from the

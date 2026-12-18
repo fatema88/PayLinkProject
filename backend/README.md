@@ -29,9 +29,11 @@
 
 The Prisma schema is in `prisma/schema.prisma`; migrations are in
 `prisma/migrations/`. The repository's Docker Compose file starts PostgreSQL
-locally on port 5432. Set `POSTGRES_PASSWORD` in the root `.env` before first
-startup; do not commit database credentials. Changing this value for an
-existing PostgreSQL volume also requires rotating the database role password.
+locally on port 5432. Set `POSTGRES_PASSWORD`, `RABBITMQ_USER`, and a locally
+generated strong `RABBITMQ_PASSWORD` in the root `.env` before using Compose;
+do not commit database or broker credentials. Changing `POSTGRES_PASSWORD`
+for an existing PostgreSQL volume also requires rotating the database role
+password.
 
 From the repository root, start the database:
 
@@ -61,6 +63,16 @@ containing at least 32 UTF-8 bytes. Configure it in your local `backend/.env`
 or repository-root `.env` when running through Docker Compose. Keep it separate
 from `JWT_SECRET` and all biller signing secrets. Use a securely generated local
 value or a deployment secret store, and never commit the actual secret value.
+
+## Event workers
+
+The Compose stack runs the Notifications and Reconciliation event consumers as
+separate processes. For local development outside Compose, configure the
+RabbitMQ connection variables in the backend environment, build the backend,
+and run `npm run start:notifications` and `npm run start:reconciliation` in
+separate terminals alongside the API. Payment status and reconciliation report
+events are stored transactionally in the PostgreSQL outbox before RabbitMQ
+publishes them.
 
 ## Provisioning the local Admin account
 

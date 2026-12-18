@@ -30,22 +30,30 @@ describe('NotificationsService', () => {
   const admin = { ...customer, id: 1, accountType: AccountType.Admin };
 
   let prisma: {
+    payment: { findUnique: AsyncMock };
     notification: {
       findMany: AsyncMock;
       findUnique: AsyncMock;
       updateMany: AsyncMock;
     };
+    $transaction: (callback: (transaction: unknown) => unknown) => unknown;
   };
   let send: jest.Mock<(notification: NotificationMessage) => Promise<void>>;
   let service: NotificationsService;
 
   beforeEach(() => {
     prisma = {
+      payment: {
+        findUnique: jest.fn<AsyncMock>(),
+      },
       notification: {
         findMany: jest.fn<AsyncMock>(),
         findUnique: jest.fn<AsyncMock>(),
         updateMany: jest.fn<AsyncMock>(),
       },
+      $transaction: jest.fn(async (callback: (transaction: unknown) => unknown) =>
+        callback({ notification: { createMany: jest.fn<AsyncMock>() } }),
+      ),
     };
     send = jest.fn<(notification: NotificationMessage) => Promise<void>>();
     service = new NotificationsService(prisma as never, { send });
@@ -153,6 +161,7 @@ describe('NotificationsService', () => {
           nextAttemptAt: expect.any(Date),
         },
       ],
+      skipDuplicates: true,
     });
   });
 
@@ -180,6 +189,7 @@ describe('NotificationsService', () => {
             'Payment for AquaCo failed because the biller did not complete it. 123.00 EGP held for this payment has been returned to your wallet. Reference: REF-52.',
         }),
       ]),
+      skipDuplicates: true,
     });
 
   });
@@ -201,18 +211,20 @@ describe('NotificationsService', () => {
       },
     );
 
-    expect(createMany).toHaveBeenCalledWith({
-      data: expect.arrayContaining([
-        expect.objectContaining({
-          channel: NotificationChannel.SMS,
-          message: expect.stringContaining('returned to your wallet'),
-        }),
-        expect.objectContaining({
-          channel: NotificationChannel.Push,
-          message: expect.stringContaining('returned to your wallet'),
-        }),
-      ]),
-    });
+    expect(createMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.arrayContaining([
+          expect.objectContaining({
+            channel: NotificationChannel.SMS,
+            message: expect.stringContaining('returned to your wallet'),
+          }),
+          expect.objectContaining({
+            channel: NotificationChannel.Push,
+            message: expect.stringContaining('returned to your wallet'),
+          }),
+        ]),
+      }),
+    );
   });
 
   it('does not enqueue notifications before a terminal payment outcome', async () => {
@@ -233,6 +245,46 @@ describe('NotificationsService', () => {
     );
 
     expect(createMany).not.toHaveBeenCalled();
+  });
+
+  it('creates payment notifications idempotently from a completed event', async () => {
+    const createMany = jest.fn<AsyncMock>().mockResolvedValue({ count: 2 });
+    prisma.payment.findUnique.mockResolvedValue({
+      id: 53,
+      status: PaymentStatus.Completed,
+      billAmount: new Prisma.Decimal('50.00'),
+      serviceFee: new Prisma.Decimal('1.00'),
+      totalAmount: new Prisma.Decimal('51.00'),
+      billerReference: 'REF-53',
+      wallet: { accountId: customer.id },
+      service: { biller: { name: 'ElectroCo' } },
+    });
+    prisma.$transaction = jest.fn(
+      async (callback: (transaction: unknown) => unknown) =>
+        callback({ notification: { createMany } }),
+    );
+
+    await service.handlePaymentStatusEvent(
+      'b0a17721-a7b5-48f4-a3ef-20e721de7af9',
+      53,
+      PaymentStatus.Completed,
+    );
+
+    expect(createMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.arrayContaining([
+          expect.objectContaining({
+            sourceEventId: 'b0a17721-a7b5-48f4-a3ef-20e721de7af9',
+            channel: NotificationChannel.SMS,
+          }),
+          expect.objectContaining({
+            sourceEventId: 'b0a17721-a7b5-48f4-a3ef-20e721de7af9',
+            channel: NotificationChannel.Push,
+          }),
+        ]),
+        skipDuplicates: true,
+      }),
+    );
   });
 
   it('retries failed delivery three times before marking it undelivered', async () => {

@@ -1,24 +1,19 @@
 
-# Use Node.js image
-FROM node:22-alpine
+FROM node:22-alpine AS paylink-base
 
-# Set working directory
 WORKDIR /app
 
-# Copy package files
 COPY backend/package*.json ./
-
-# Install dependencies
 RUN npm ci
-
-# Copy backend source code
 COPY backend/ ./
-
-# Build NestJS application
 RUN npm run build
 
-# Application port
+FROM paylink-base AS paylink-api
 EXPOSE 3000
-
-# Start application
 CMD ["sh", "-c", "npx prisma migrate deploy && node dist/main.js"]
+
+FROM paylink-base AS paylink-notifications
+CMD ["node", "dist/src/notifications/notifications.main.js"]
+
+FROM paylink-base AS paylink-reconciliation
+CMD ["node", "dist/src/reconciliation/reconciliation.main.js"]

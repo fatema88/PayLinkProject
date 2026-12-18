@@ -64,7 +64,7 @@ describe('PaymentsService', () => {
   let paymentCreate: AsyncMock;
   let paymentUpdate: AsyncMock;
   let paymentHistoryCreate: AsyncMock;
-  let notificationEnqueue: AsyncMock;
+  let outboxRecord: AsyncMock;
   let transactionPaymentFindFirst: AsyncMock;
   let transactionPaymentFindUnique: AsyncMock;
   let refundRequestFindUnique: AsyncMock;
@@ -155,7 +155,7 @@ describe('PaymentsService', () => {
     paymentCreate = jest.fn<(...args: unknown[]) => Promise<unknown>>();
     paymentUpdate = jest.fn<(...args: unknown[]) => Promise<unknown>>();
     paymentHistoryCreate = jest.fn<(...args: unknown[]) => Promise<unknown>>();
-    notificationEnqueue = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+    outboxRecord = jest.fn<(...args: unknown[]) => Promise<unknown>>();
     transactionPaymentFindFirst =
       jest.fn<(...args: unknown[]) => Promise<unknown>>();
     transactionPaymentFindUnique =
@@ -540,7 +540,7 @@ describe('PaymentsService', () => {
       { ...prisma } as unknown as PrismaService,
       adapterFactory as never,
       walletService as never,
-      { enqueuePaymentNotifications: notificationEnqueue } as never,
+      { record: outboxRecord } as never,
     );
   });
 
@@ -724,14 +724,16 @@ describe('PaymentsService', () => {
         }),
       }),
     );
-    expect(notificationEnqueue).toHaveBeenCalledWith(
+    expect(outboxRecord).toHaveBeenCalledWith(
       transaction,
       expect.objectContaining({
-        accountId: 17,
-        paymentId: 51,
-        status: 'Completed',
-        billerName: 'ElectroCo',
-        reference: 'provider-ref',
+        eventType: 'paylink.payment.status-changed.v1',
+        aggregateType: 'Payment',
+        aggregateId: '51',
+        payload: expect.objectContaining({
+          paymentId: 51,
+          newStatus: 'Completed',
+        }),
       }),
     );
     const firstIdempotencyCall = idempotencyCreate.mock.calls[0];

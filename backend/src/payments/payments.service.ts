@@ -32,8 +32,9 @@ import {
   matchesBillInquiryFingerprint,
 } from '../bill-inquiries/bill-inquiry-fingerprint';
 import { cairoDateString, cairoDayBounds } from '../common/cairo-date';
+import { PAYMENT_STATUS_CHANGED_EVENT } from '../events/event-contracts';
+import { OutboxService } from '../events/outbox.service';
 import { FraudChecksService } from '../fraud/fraud-checks.service';
-import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { WalletService } from '../wallet/wallet.service';
 import {
@@ -148,7 +149,7 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
     private readonly prisma: PrismaService,
     private readonly adapterFactory: BillerAdapterFactory,
     private readonly walletService: WalletService,
-    private readonly notifications: NotificationsService,
+    private readonly outbox: OutboxService,
   ) {}
 
   onModuleInit(): void {
@@ -1595,6 +1596,18 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
         changedAt: now,
       },
     });
+    await this.outbox.record(tx, {
+      eventType: PAYMENT_STATUS_CHANGED_EVENT,
+      aggregateType: 'Payment',
+      aggregateId: String(paymentId),
+      deduplicationKey: `payment-status:${paymentId}:${randomUUID()}`,
+      payload: {
+        paymentId,
+        oldStatus: current.status,
+        newStatus: status,
+      },
+      occurredAt: now,
+    });
 
     if (status === PaymentStatus.Completed) {
       await this.walletService.captureHeldFunds(
@@ -1661,21 +1674,6 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
       );
     }
 
-    if (
-      status === PaymentStatus.Completed ||
-      status === PaymentStatus.Refunded
-    ) {
-      await this.notifications.enqueuePaymentNotifications(tx, {
-        accountId: current.wallet.accountId,
-        paymentId,
-        status,
-        billerName: current.service.biller.name,
-        billAmount: current.billAmount,
-        serviceFee: current.serviceFee,
-        totalAmount: current.totalAmount,
-        reference: updated.billerReference,
-      });
-    }
     return updated;
   }
 }

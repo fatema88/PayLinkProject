@@ -4,6 +4,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      target: paylink-api
     container_name: paylink-app
     ports:
       - "3000:3000"
@@ -22,6 +23,11 @@ services:
       TOPUPNET_IDEMPOTENCY_CONFIRMED: ${TOPUPNET_IDEMPOTENCY_CONFIRMED:-true}
       PAYMENT_DISPATCH_ENCRYPTION_KEY: ${PAYMENT_DISPATCH_ENCRYPTION_KEY:?Set PAYMENT_DISPATCH_ENCRYPTION_KEY to 64 hexadecimal characters}
       BILL_INQUIRY_FINGERPRINT_SECRET: ${BILL_INQUIRY_FINGERPRINT_SECRET:?Set BILL_INQUIRY_FINGERPRINT_SECRET to a secret of at least 32 bytes}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: ${RABBITMQ_USER:?Set RABBITMQ_USER in the root .env file}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in the root .env file}
+      NOTIFICATIONS_WORKER_ENABLED: "false"
     depends_on:
       db:
         condition: service_healthy
@@ -36,6 +42,44 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  notifications:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: paylink-notifications
+    container_name: paylink-notifications
+    environment:
+      DATABASE_URL: postgresql://paylink:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the root .env file}@db:5432/paylink
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: ${RABBITMQ_USER:?Set RABBITMQ_USER in the root .env file}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in the root .env file}
+      NOTIFICATIONS_WORKER_ENABLED: "true"
+    depends_on:
+      app:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  reconciliation:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: paylink-reconciliation
+    container_name: paylink-reconciliation
+    environment:
+      DATABASE_URL: postgresql://paylink:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the root .env file}@db:5432/paylink
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: ${RABBITMQ_USER:?Set RABBITMQ_USER in the root .env file}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in the root .env file}
+      RECONCILIATION_WORKER_ENABLED: "true"
+    depends_on:
+      app:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
 
   frontend:
     build:
@@ -61,6 +105,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      target: paylink-api
     command: ["npm", "run", "db:seed"]
     environment:
       DATABASE_URL: postgresql://paylink:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the root .env file}@db:5432/paylink
@@ -89,6 +134,22 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+
+  rabbitmq:
+    image: rabbitmq:4-alpine
+    container_name: paylink-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:?Set RABBITMQ_USER in the root .env file}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in the root .env file}
+    ports:
+      - "5672:5672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
   # JSON-backed mocks use a process-local lock and must not be scaled.
   electroco:
@@ -160,6 +221,7 @@ services:
 
 volumes:
   postgres_data:
+  rabbitmq_data:
   electroco_payment_data:
   aquaco_payment_data:
   topupnet_payment_data:

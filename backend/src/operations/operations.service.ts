@@ -13,9 +13,9 @@ import {
   VerificationLevel,
 } from '../../generated/prisma/enums';
 import type { AuthenticatedAccount } from '../auth/auth.types';
-import { cairoDayBounds } from '../common/cairo-date';
 import { PaymentsService } from '../payments/payments.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { ReconciliationService } from '../reconciliation/reconciliation.service';
 import type { SettlementInput } from './operations.dto';
 
 @Injectable()
@@ -23,6 +23,7 @@ export class OperationsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly payments: PaymentsService,
+    private readonly reconciliation: ReconciliationService,
   ) {}
 
   async verifyCustomer(actor: AuthenticatedAccount, customerId: number) {
@@ -381,252 +382,16 @@ export class OperationsService {
     return updated;
   }
 
-  async uploadSettlement(actor: AuthenticatedAccount, input: SettlementInput) {
-    ensureSupportOrAdmin(actor);
-    if (
-      !input.providerName.trim() ||
-      !input.fileName.trim() ||
-      !input.rows.length
-    ) {
-      throw new BadRequestException(
-        'providerName, fileName, and at least one settlement row are required.',
-      );
-    }
-    return this.prisma.$transaction(async (transaction) => {
-      const { start, end } = cairoDayBounds(input.settlementDate);
-      const payments = await transaction.payment.findMany({
-        where: {
-          createdAt: { gte: start, lt: end },
-          service: {
-            is: {
-              biller: {
-                is: {
-                  name: { equals: input.providerName, mode: 'insensitive' },
-                },
-              },
-            },
-          },
-        },
-        select: {
-          id: true,
-          billerReference: true,
-          totalAmount: true,
-          status: true,
-        },
-      });
-      const byReference = new Map<string, (typeof payments)[number]>();
-      for (const payment of payments) {
-        if (payment.billerReference) {
-          byReference.set(payment.billerReference, payment);
-        }
-      }
-      const seenReferences = new Set<string>();
-      const differences: Prisma.InputJsonObject[] = [];
-      let matchedCount = 0;
-
-      for (const row of input.rows) {
-        const reference =
-          typeof row['billerReference'] === 'string'
-            ? row['billerReference'].trim()
-            : '';
-        const local = reference ? byReference.get(reference) : undefined;
-        if (!local) {
-          differences.push({
-            billerReference: reference,
-            difference: 'Missing in PayLink',
-          });
-          continue;
-        }
-        seenReferences.add(reference);
-
-        const rawStatus = row['status'];
-        const settlementOutcome = settlementPaymentOutcome(rawStatus);
-        const settlementAmount = row['amount'];
-        const amountIsValid =
-          typeof settlementAmount === 'string' &&
-          /^\d+(?:\.\d{1,2})?$/.test(settlementAmount);
-
-        if (local.status === 'Unknown' && settlementOutcome !== null) {
-          local.status = await this.payments.resolveUnknownFromSettlement(
-            transaction,
-            local.id,
-            settlementOutcome,
-            actor.id,
-          );
-        }
-
-        let isMismatch = false;
-        if (settlementOutcome === null) {
-          differences.push({
-            billerReference: reference,
-            difference: 'Invalid settlement status',
-          });
-          isMismatch = true;
-        } else if (
-          (settlementOutcome === 'paid' && local.status !== 'Completed') ||
-          (settlementOutcome === 'failed' &&
-            local.status !== 'Failed' &&
-            local.status !== 'Refunded' &&
-            local.status !== 'Rejected')
-        ) {
-          differences.push({
-            billerReference: reference,
-            difference: 'Payment status mismatch',
-            payLinkStatus: local.status,
-            ...(typeof rawStatus === 'string'
-              ? { settlementStatus: rawStatus }
-              : {}),
-          });
-          isMismatch = true;
-        }
-
-        if (!amountIsValid) {
-          differences.push({
-            billerReference: reference,
-            difference: 'Invalid settlement amount',
-          });
-          isMismatch = true;
-        } else if (
-          settlementOutcome === 'paid' &&
-          local.status === 'Completed'
-        ) {
-          const settlementDecimal = new Prisma.Decimal(settlementAmount);
-          const localDecimal = new Prisma.Decimal(
-            decimalText(local.totalAmount),
-          );
-          if (!settlementDecimal.eq(localDecimal)) {
-            differences.push({
-              billerReference: reference,
-              difference: 'Amount mismatch',
-              settlementAmount: settlementDecimal.toFixed(2),
-              payLinkAmount: localDecimal.toFixed(2),
-            });
-            isMismatch = true;
-          }
-        }
-
-        if (!isMismatch) {
-          matchedCount++;
-        }
-      }
-
-      for (const payment of payments) {
-        const reference = payment.billerReference ?? '';
-        if (payment.status === 'Unknown' && !seenReferences.has(reference)) {
-          await this.payments.resolveUnknownFromSettlement(
-            transaction,
-            payment.id,
-            'failed',
-            actor.id,
-          );
-        } else if (
-          payment.status === 'Completed' &&
-          !seenReferences.has(reference)
-        ) {
-          differences.push({
-            paymentId: payment.id,
-            billerReference: reference,
-            difference: 'Missing in settlement',
-          });
-        }
-      }
-
-      const settlement = await transaction.settlementFile.create({
-        data: {
-          providerName: input.providerName,
-          fileName: input.fileName,
-          settlementDate: new Date(`${input.settlementDate}T00:00:00.000Z`),
-          content: input.rows as Prisma.InputJsonArray,
-          status: 'Received',
-        },
-      });
-      const mismatchedCount = differences.length;
-      const report = await transaction.reconciliationReport.create({
-        data: {
-          settlementId: settlement.id,
-          status: mismatchedCount === 0 ? 'Reconciled' : 'DifferencesFound',
-          matchedCount,
-          mismatchedCount,
-          differences: differences as Prisma.InputJsonArray,
-        },
-      });
-      await transaction.auditRecord.create({
-        data: {
-          actorAccountId: actor.id,
-          action: 'SETTLEMENT_UPLOADED',
-          entityType: 'SettlementFile',
-          entityId: settlement.id,
-          reason: 'settlement_received',
-          details: {
-            providerName: input.providerName,
-            fileName: input.fileName,
-            reportId: report.id,
-          },
-        },
-      });
-      return {
-        settlementId: settlement.id,
-        reportId: report.id,
-        matchedCount,
-        mismatchedCount,
-        differences,
-      };
-    });
+  uploadSettlement(actor: AuthenticatedAccount, input: SettlementInput) {
+    return this.reconciliation.uploadSettlement(actor, input);
   }
 
-  async listReports(actor: AuthenticatedAccount) {
-    ensureSupportOrAdmin(actor);
-    return this.prisma.reconciliationReport.findMany({
-      orderBy: { createdAt: 'desc' },
-      take: 100,
-      select: {
-        id: true,
-        status: true,
-        matchedCount: true,
-        mismatchedCount: true,
-        differences: true,
-        createdAt: true,
-        settlement: {
-          select: {
-            id: true,
-            providerName: true,
-            fileName: true,
-            settlementDate: true,
-            status: true,
-          },
-        },
-      },
-    });
+  listReports(actor: AuthenticatedAccount) {
+    return this.reconciliation.listReports(actor);
   }
 
-  async getReport(actor: AuthenticatedAccount, reportId: number) {
-    ensureSupportOrAdmin(actor);
-    const report = await this.prisma.reconciliationReport.findUnique({
-      where: { id: reportId },
-      select: {
-        id: true,
-        status: true,
-        matchedCount: true,
-        mismatchedCount: true,
-        differences: true,
-        createdAt: true,
-        settlement: {
-          select: {
-            id: true,
-            providerName: true,
-            fileName: true,
-            settlementDate: true,
-            status: true,
-          },
-        },
-      },
-    });
-    if (!report) {
-      throw new NotFoundException(
-        `Reconciliation report ${reportId} not found.`,
-      );
-    }
-    return report;
+  getReport(actor: AuthenticatedAccount, reportId: number) {
+    return this.reconciliation.getReport(actor, reportId);
   }
 
   async listAuditLogs(
@@ -849,21 +614,4 @@ function toJsonDetails(input: Record<string, unknown>): Prisma.InputJsonObject {
     }
   }
   return result as Prisma.InputJsonObject;
-}
-
-function settlementPaymentOutcome(status: unknown): 'paid' | 'failed' | null {
-  if (status === undefined) {
-    return 'paid';
-  }
-  if (typeof status !== 'string') {
-    return null;
-  }
-  const normalized = status.trim().toLowerCase();
-  if (['completed', 'paid', 'success', 'received'].includes(normalized)) {
-    return 'paid';
-  }
-  if (['failed', 'refused', 'rejected', 'not_received'].includes(normalized)) {
-    return 'failed';
-  }
-  return null;
 }
