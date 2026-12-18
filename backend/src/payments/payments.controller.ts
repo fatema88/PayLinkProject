@@ -35,6 +35,11 @@ export class PaymentsController {
           minProperties: 1,
           additionalProperties: { type: 'string' },
         },
+        customerAccountId: {
+          type: 'integer',
+          minimum: 1,
+          description: 'Required for Agent payments; identifies the target customer.',
+        },
       },
     },
   })

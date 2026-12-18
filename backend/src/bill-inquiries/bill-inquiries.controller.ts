@@ -30,6 +30,11 @@ export class BillInquiriesController {
           additionalProperties: { type: 'string' },
           example: { meterNumber: '123456789' },
         },
+        customerAccountId: {
+          type: 'integer',
+          minimum: 1,
+          description: 'Required for Agent bill inquiries.',
+        },
       },
     },
   })

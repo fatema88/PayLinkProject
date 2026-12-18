@@ -19,6 +19,13 @@ PayLink is a backend system designed for bill payments and digital wallet manage
 
 - **Payment Life Cycle State Diagram**: `docs/Design/payment-state-diagram.md`
 - **Current Architecture**: `docs/Design/architecture-diagram.md`
+- **Use Case Diagram**: `docs/Design/UCDiagram.puml`
+- **Domain Class Diagram**: `docs/Design/ClassDiagram.md`
+- **ER Diagram**: `docs/Design/erd.md`
+- **Deployment Diagram**: `docs/Design/deployment-diagram.md`
+- **Pay Bill Sequence**: `docs/Design/sequenceDiagram-pay-a-bill.md`
+- **Failed/Unknown Refund Sequence**: `docs/Design/sequenceDiagram-refund-payment.md`
+- **Completed Payment Refund Sequence**: `docs/Design/sequenceDiagram-completed-payment-refund.md`
 - **Architecture Decision Records**: `docs/adr/`
 - **Prompt Log**: `docs/prompt-log.md`
 
@@ -49,6 +56,19 @@ Compose stack is running. Start or rebuild the stack with:
 ```powershell
 docker compose up -d --build
 ```
+
+## Clean-clone quick start
+
+Run this from the repository root:
+
+```powershell
+docker compose up -d --build --wait
+npm run test:system
+```
+
+Open `http://localhost:5173` for the web app and
+`http://localhost:3000/api/docs` for the Swagger UI. Stop the stack with
+`docker compose down --volumes`.
 
 Before starting the stack, set `RABBITMQ_USER` and a locally generated,
 strong `RABBITMQ_PASSWORD` in the root `.env` file. Do not commit `.env`; keep

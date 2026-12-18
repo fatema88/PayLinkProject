@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '../../generated/prisma/client';
 import {
+  AccountStatus,
   AccountType,
   BillerStatus,
   ServiceStatus,
@@ -41,11 +42,35 @@ export class BillInquiriesService {
   ) {}
 
   async createInquiry(actor: AuthenticatedAccount, input: unknown) {
-    if (actor.accountType !== AccountType.Customer) {
-      throw new ForbiddenException('Only customers can inquire about bills.');
+    const inquiryInput = parseBillInquiryInput(input);
+    let customerAccountId = actor.id;
+    if (actor.accountType === AccountType.Agent) {
+      if (inquiryInput.customerAccountId === undefined) {
+        throw new BadRequestException(
+          'customerAccountId is required for agent bill inquiries.',
+        );
+      }
+      customerAccountId = inquiryInput.customerAccountId;
+      const customer = await this.prisma.account.findUnique({
+        where: { id: customerAccountId },
+        select: {
+          accountType: true,
+          status: true,
+          wallet: { select: { id: true } },
+        },
+      });
+      if (
+        !customer ||
+        customer.accountType !== AccountType.Customer ||
+        customer.status !== AccountStatus.Active ||
+        !customer.wallet
+      ) {
+        throw new NotFoundException('Customer wallet not found.');
+      }
+    } else if (actor.accountType !== AccountType.Customer) {
+      throw new ForbiddenException('Only customers and agents can inquire about bills.');
     }
 
-    const inquiryInput = parseBillInquiryInput(input);
     const service = await this.prisma.service.findUnique({
       where: { id: inquiryInput.serviceId },
       select: {
@@ -142,7 +167,7 @@ export class BillInquiriesService {
 
     const inquiry = await this.prisma.billInquiry.create({
       data: {
-        customerAccountId: actor.id,
+        customerAccountId,
         requestingAccountId: actor.id,
         serviceId: service.id,
         providerName: service.biller.name,

@@ -64,6 +64,8 @@ const RECOVERY_BATCH_SIZE = 10;
 const PAYMENT_SELECT = {
   id: true,
   serviceId: true,
+  agentId: true,
+  agentCommission: true,
   billAmount: true,
   serviceFee: true,
   totalAmount: true,
@@ -87,10 +89,6 @@ const ALLOWED_PAYMENT_TRANSITIONS: Record<
   [PaymentStatus.Initiated]: [PaymentStatus.FundsHeld, PaymentStatus.Rejected],
   [PaymentStatus.FundsHeld]: [
     PaymentStatus.SentToBiller,
-    PaymentStatus.Completed,
-    PaymentStatus.Failed,
-    PaymentStatus.Unknown,
-    PaymentStatus.Rejected,
   ],
   [PaymentStatus.SentToBiller]: [
     PaymentStatus.Completed,
@@ -122,6 +120,8 @@ interface ClaimedPaymentDispatch {
 interface PaymentTransitionResult {
   id: number;
   serviceId: number;
+  agentId: number | null;
+  agentCommission: Prisma.Decimal;
   billAmount: Prisma.Decimal;
   serviceFee: Prisma.Decimal;
   totalAmount: Prisma.Decimal;
@@ -179,13 +179,13 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
   }
 
   async createPayment(actor: AuthenticatedAccount, input: CreatePaymentInput) {
-    ensureCustomer(actor);
+    const targetAccountId = resolvePaymentTargetAccount(actor, input);
     const now = new Date();
     const prepared = await this.prisma.$transaction(async (tx) => {
       const walletRows = await tx.$queryRaw<{ wallet_id: number }[]>`
         SELECT "wallet_id"
         FROM "wallet"
-        WHERE "account_id" = ${actor.id}
+        WHERE "account_id" = ${targetAccountId}
         FOR UPDATE
       `;
       const wallet = walletRows[0];
@@ -196,7 +196,7 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
       const existing = await tx.paymentIdempotency.findUnique({
         where: {
           customerAccountId_idempotencyKey: {
-            customerAccountId: actor.id,
+            customerAccountId: targetAccountId,
             idempotencyKey: input.idempotencyKey,
           },
         },
@@ -212,7 +212,10 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
         const inquiry = await tx.billInquiry.findFirst({
           where: {
             id: input.billInquiryId,
-            customerAccountId: actor.id,
+            customerAccountId: targetAccountId,
+            ...(actor.accountType === AccountType.Agent
+              ? { requestingAccountId: actor.id }
+              : {}),
           },
         });
         if (
@@ -237,7 +240,7 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
       const inquiry = await tx.billInquiry.findFirst({
         where: {
           id: input.billInquiryId,
-          customerAccountId: actor.id,
+          customerAccountId: targetAccountId,
         },
         include: {
           service: {
@@ -271,7 +274,7 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
       this.adapterFactory.forBiller(inquiry.providerName);
       validateInquiryAmounts(inquiry);
       const account = await tx.account.findUnique({
-        where: { id: actor.id },
+        where: { id: targetAccountId },
         select: {
           status: true,
           verificationLevel: true,
@@ -280,6 +283,18 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
       });
       if (!account) {
         throw new NotFoundException('Customer account not found.');
+      }
+      const agent =
+        actor.accountType === AccountType.Agent
+          ? await tx.agent.findUnique({
+              where: { accountId: actor.id },
+              select: { id: true },
+            })
+          : null;
+      if (actor.accountType === AccountType.Agent && !agent) {
+        throw new ForbiddenException(
+          'The authenticated account is not an agent.',
+        );
       }
       const limits = await tx.paymentLimit.findUnique({
         where: { verificationLevel: account.verificationLevel },
@@ -343,7 +358,7 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
       if (fraudResult) {
         if (fraudResult.blockUntil) {
           await tx.account.update({
-            where: { id: actor.id },
+            where: { id: targetAccountId },
             data: { temporarilyBlockedUntil: fraudResult.blockUntil },
           });
           await tx.auditRecord.create({
@@ -351,7 +366,7 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
               actorAccountId: actor.id,
               action: 'payment.velocity_blocked',
               entityType: 'Account',
-              entityId: actor.id,
+              entityId: targetAccountId,
               reason: fraudResult.reason,
               details: {
                 attemptsInLastMinute,
@@ -363,12 +378,13 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
         }
         return this.createRejectedAttempt(
           tx,
-          actor.id,
+          targetAccountId,
           wallet.wallet_id,
           inquiry,
           input.idempotencyKey,
           fraudResult.reason,
           now,
+          agent?.id,
         );
       }
 
@@ -376,6 +392,7 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
         data: {
           walletId: wallet.wallet_id,
           serviceId: inquiry.serviceId,
+          ...(agent ? { agentId: agent.id } : {}),
           idempotencyKey: input.idempotencyKey,
           billInquiryId: inquiry.id,
           billAmount: inquiry.billAmount,
@@ -410,7 +427,7 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
       );
       await tx.paymentIdempotency.create({
         data: {
-          customerAccountId: actor.id,
+          customerAccountId: targetAccountId,
           idempotencyKey: input.idempotencyKey,
           requestFingerprint: inquiry.inputFingerprint,
           paymentId: payment.id,
@@ -473,11 +490,13 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
     idempotencyKey: string,
     rejectionReason: string,
     now: Date,
+    agentId?: number,
   ) {
     const payment = await tx.payment.create({
       data: {
         walletId,
         serviceId: inquiry.serviceId,
+        ...(agentId === undefined ? {} : { agentId }),
         idempotencyKey,
         billInquiryId: inquiry.id,
         billAmount: inquiry.billAmount,
@@ -1540,6 +1559,13 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
         walletId: true,
         totalAmount: true,
         wallet: { select: { accountId: true, currency: true } },
+        agent: {
+          select: {
+            account: {
+              select: { id: true, wallet: { select: { id: true } } },
+            },
+          },
+        },
         service: { select: { biller: { select: { name: true } } } },
       },
     });
@@ -1616,6 +1642,24 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
         current.walletId,
         current.totalAmount,
       );
+      if (current.agentId && current.agent?.account.wallet) {
+        const commission = current.serviceFee
+          .mul('0.40')
+          .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+        if (commission.gt(0)) {
+          await this.walletService.creditAgentCommission(
+            tx,
+            paymentId,
+            current.agent.account.wallet.id,
+            current.agent.account.id,
+            commission,
+          );
+        }
+        await tx.payment.update({
+          where: { id: paymentId },
+          data: { agentCommission: commission },
+        });
+      }
     } else if (status === PaymentStatus.Failed) {
       await this.walletService.releaseHeldFunds(
         tx,
@@ -1840,4 +1884,27 @@ function ensureCustomer(actor: AuthenticatedAccount): void {
   if (actor.accountType !== AccountType.Customer) {
     throw new ForbiddenException('Only customers can access payments.');
   }
+}
+
+function resolvePaymentTargetAccount(
+  actor: AuthenticatedAccount,
+  input: CreatePaymentInput,
+): number {
+  if (actor.accountType === AccountType.Customer) {
+    if (input.customerAccountId !== undefined) {
+      throw new BadRequestException(
+        'customerAccountId is only allowed for agent payments.',
+      );
+    }
+    return actor.id;
+  }
+  if (actor.accountType === AccountType.Agent) {
+    if (input.customerAccountId === undefined) {
+      throw new BadRequestException(
+        'customerAccountId is required for agent payments.',
+      );
+    }
+    return input.customerAccountId;
+  }
+  throw new ForbiddenException('Only customers and agents can create payments.');
 }

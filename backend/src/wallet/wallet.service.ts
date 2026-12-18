@@ -166,6 +166,65 @@ export class WalletService {
     });
   }
 
+  async creditAgentCommission(
+    tx: Prisma.TransactionClient,
+    paymentId: number,
+    agentWalletId: number,
+    agentAccountId: number,
+    commission: Prisma.Decimal,
+  ): Promise<void> {
+    if (
+      !Number.isSafeInteger(paymentId) ||
+      paymentId <= 0 ||
+      !Number.isSafeInteger(agentWalletId) ||
+      agentWalletId <= 0 ||
+      !Number.isSafeInteger(agentAccountId) ||
+      agentAccountId <= 0 ||
+      !commission.isFinite() ||
+      commission.lt(0) ||
+      commission.decimalPlaces() > 2
+    ) {
+      throw new BadRequestException(
+        'Agent commission arguments are invalid.',
+      );
+    }
+
+    const existing = await tx.ledgerEntry.findFirst({
+      where: {
+        walletId: agentWalletId,
+        paymentId,
+        entryType: 'AgentCommissionCredit',
+      },
+      select: { id: true },
+    });
+    if (existing) {
+      return;
+    }
+
+    await tx.ledgerEntry.create({
+      data: {
+        walletId: agentWalletId,
+        paymentId,
+        entryType: 'AgentCommissionCredit',
+        balanceType: 'Available',
+        amount: commission,
+      },
+    });
+    await tx.auditRecord.create({
+      data: {
+        actorAccountId: agentAccountId,
+        action: 'AGENT_COMMISSION_CREDIT',
+        entityType: 'Payment',
+        entityId: paymentId,
+        reason: 'agent_commission_on_completed_payment',
+        details: {
+          commission: commission.toFixed(2),
+          agentWalletId,
+        },
+      },
+    });
+  }
+
   async captureHeldFunds(
     tx: Prisma.TransactionClient,
     paymentId: number,

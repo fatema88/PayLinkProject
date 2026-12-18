@@ -1,7 +1,6 @@
 import {
   BadGatewayException,
   BadRequestException,
-  ForbiddenException,
   InternalServerErrorException,
   NotFoundException,
   ServiceUnavailableException,
@@ -73,13 +72,13 @@ describe('BillInquiriesService', () => {
     }
   });
 
-  it('rejects non-customer actors', async () => {
+  it('requires customerAccountId for agent inquiries', async () => {
     await expect(
       billInquiriesService.createInquiry(
         { ...actor, accountType: AccountType.Agent },
         inquiryInput(),
       ),
-    ).rejects.toBeInstanceOf(ForbiddenException);
+    ).rejects.toBeInstanceOf(BadRequestException);
     expect(serviceFindUnique).not.toHaveBeenCalled();
   });
 

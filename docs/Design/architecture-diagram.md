@@ -21,7 +21,7 @@ flowchart LR
             FRAUD["Fraud checks<br/>Chain of Responsibility"]
             WALLET["Wallet + ledger"]
             ADAPTER["Biller adapters<br/>Adapter + Factory"]
-            NOTIFY["Notifications API + templates"]
+            NOTIFY["Notifications API + retry worker"]
             OPS["Operations API"]
             RECON["Reconciliation domain module"]
         end
@@ -33,6 +33,7 @@ flowchart LR
 
     DB[("PostgreSQL")]
     RABBIT["RabbitMQ<br/>durable topic exchange"]
+    H1["Payment dispatch recovery"]
     NOTIFY_WORKER["Notifications event/delivery worker"]
     RECON_WORKER["Reconciliation event consumer"]
     BILLERS["Mock billers<br/>ElectroCo, AquaCo, TopUpNet"]
@@ -61,6 +62,8 @@ flowchart LR
     OPS --> PRISMA
     RECON --> PRISMA
     DISPATCH <--> PRISMA
+    PRISMA --> H1
+    H1 --> ADAPTER
     OUTBOX <--> PRISMA
     OUTBOX --> RABBIT
     RABBIT --> NOTIFY_WORKER

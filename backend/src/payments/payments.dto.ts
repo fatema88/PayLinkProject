@@ -4,6 +4,7 @@ export interface CreatePaymentInput {
   billInquiryId: number;
   idempotencyKey: string;
   fields: Record<string, string>;
+  customerAccountId?: number;
 }
 
 export interface CreateRefundRequestInput {
@@ -45,11 +46,14 @@ export function parseCreatePaymentInput(input: unknown): CreatePaymentInput {
   if (
     Object.keys(body).some(
       (key) =>
-        key !== 'billInquiryId' && key !== 'idempotencyKey' && key !== 'fields',
+        key !== 'billInquiryId' &&
+        key !== 'idempotencyKey' &&
+        key !== 'fields' &&
+        key !== 'customerAccountId',
     )
   ) {
     throw new BadRequestException(
-      'Only billInquiryId, idempotencyKey, and fields are allowed.',
+      'Only billInquiryId, idempotencyKey, fields, and customerAccountId are allowed.',
     );
   }
 
@@ -76,6 +80,11 @@ export function parseCreatePaymentInput(input: unknown): CreatePaymentInput {
     );
   }
 
+  const customerAccountId =
+    body['customerAccountId'] === undefined
+      ? undefined
+      : parsePositiveInteger(body['customerAccountId'], 'customerAccountId');
+
   const rawFields = asRecord(body['fields'], 'fields');
   const entries = Object.entries(rawFields);
   if (entries.length === 0) {
@@ -95,7 +104,23 @@ export function parseCreatePaymentInput(input: unknown): CreatePaymentInput {
     fields[fieldName] = value;
   }
 
-  return { billInquiryId, idempotencyKey, fields };
+  return {
+    billInquiryId,
+    idempotencyKey,
+    fields,
+    ...(customerAccountId === undefined ? {} : { customerAccountId }),
+  };
+}
+
+function parsePositiveInteger(value: unknown, name: string): number {
+  if (
+    typeof value !== 'number' ||
+    !Number.isSafeInteger(value) ||
+    value <= 0
+  ) {
+    throw new BadRequestException(`${name} must be a positive safe integer.`);
+  }
+  return value;
 }
 
 export function parsePaymentId(value: string): number {
